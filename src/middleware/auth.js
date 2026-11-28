@@ -20,12 +20,27 @@ const authMiddleware = async (req, res, next) => {
   } catch (err) {
     return res.status(401).json({ message: 'Token expiré ou invalide.' });
   }
+  // Jeton à usage particulier (étape du code de double authentification) :
+  // jamais accepté comme connexion
+  if (decoded.purpose) {
+    return res.status(401).json({ message: 'Token expiré ou invalide.' });
+  }
 
   if (decoded.role !== 'owner') {
     try {
-      const row = (await db.query('SELECT is_active FROM users WHERE id = $1', [decoded.id])).rows[0];
+      // stale : connexion ouverte avant le dernier changement de mot de passe
+      // (les autres appareils sont déconnectés quand on change son mot de passe)
+      const row = (await db.query(
+        `SELECT is_active,
+                (password_changed_at IS NOT NULL AND password_changed_at > to_timestamp($2)) AS stale
+         FROM users WHERE id = $1`,
+        [decoded.id, decoded.iat || 0]
+      )).rows[0];
       if (!row || !row.is_active) {
         return res.status(401).json({ message: 'Ce compte a été désactivé. Contactez votre responsable.' });
+      }
+      if (row.stale) {
+        return res.status(401).json({ message: 'Votre mot de passe a été changé : reconnectez-vous.' });
       }
     } catch (err) {
       console.error(err);

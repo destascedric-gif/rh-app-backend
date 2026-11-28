@@ -1,5 +1,6 @@
 const { sendMail, FRONTEND_URL } = require('../config/mailer');
 const { escapeHtml } = require('../utils/html');
+const { brandedEmail, detailsTable } = require('./emailLayout');
 
 const formatDate = (d) =>
   new Date(d).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
@@ -9,21 +10,18 @@ const sendLeaveApproved = async ({ email, firstName, leaveType, startDate, endDa
   await sendMail({
     to: email,
     subject: `✅ Demande de congé approuvée`,
-    html: `
-      <h2>Bonjour ${escapeHtml(firstName)},</h2>
-      <p>Votre demande de congé a été <strong>approuvée</strong>.</p>
-      <table style="border-collapse:collapse;margin:16px 0">
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Type</td>
-            <td style="padding:6px 0"><strong>${escapeHtml(leaveType)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Du</td>
-            <td style="padding:6px 0"><strong>${formatDate(startDate)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Au</td>
-            <td style="padding:6px 0"><strong>${formatDate(endDate)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Durée</td>
-            <td style="padding:6px 0"><strong>${workingDays} jour(s) ouvré(s)</strong></td></tr>
-      </table>
-      <p>Bonnes vacances !</p>
-    `,
+    html: brandedEmail({
+      title: `Bonjour ${escapeHtml(firstName)},`,
+      bodyHtml: `<p style="margin:0 0 8px">Votre demande de congé a été <strong>approuvée</strong>.</p>
+        ${detailsTable([
+          ['Type', escapeHtml(leaveType)],
+          ['Du', formatDate(startDate)],
+          ['Au', formatDate(endDate)],
+          ['Durée', `${escapeHtml(workingDays)} jour(s) ouvré(s)`],
+        ])}
+        <p style="margin:12px 0 0">Bonnes vacances !</p>`,
+      button: { label: 'Voir mes congés', url: `${FRONTEND_URL}/mes-conges` },
+    }),
   });
 };
 
@@ -32,50 +30,38 @@ const sendLeaveRefused = async ({ email, firstName, leaveType, startDate, endDat
   await sendMail({
     to: email,
     subject: `❌ Demande de congé refusée`,
-    html: `
-      <h2>Bonjour ${escapeHtml(firstName)},</h2>
-      <p>Votre demande de congé a été <strong>refusée</strong>.</p>
-      <table style="border-collapse:collapse;margin:16px 0">
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Type</td>
-            <td style="padding:6px 0"><strong>${escapeHtml(leaveType)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Du</td>
-            <td style="padding:6px 0"><strong>${formatDate(startDate)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Au</td>
-            <td style="padding:6px 0"><strong>${formatDate(endDate)}</strong></td></tr>
-      </table>
-      ${adminNote ? `<p><strong>Motif :</strong> ${escapeHtml(adminNote)}</p>` : ''}
-      <p>N'hésitez pas à contacter votre responsable pour plus d'informations.</p>
-    `,
+    html: brandedEmail({
+      title: `Bonjour ${escapeHtml(firstName)},`,
+      bodyHtml: `<p style="margin:0 0 8px">Votre demande de congé a été <strong>refusée</strong>.</p>
+        ${detailsTable([
+          ['Type', escapeHtml(leaveType)],
+          ['Du', formatDate(startDate)],
+          ['Au', formatDate(endDate)],
+          ['Motif', adminNote ? escapeHtml(adminNote) : ''],
+        ])}
+        <p style="margin:12px 0 0">N'hésitez pas à en parler avec votre responsable.</p>`,
+      button: { label: 'Voir mes congés', url: `${FRONTEND_URL}/mes-conges` },
+    }),
   });
 };
 
 // Email envoyé à l'admin quand un employé soumet une demande
 const sendLeaveRequestToAdmin = async ({ adminEmail, employeeName, leaveType, startDate, endDate, workingDays, reason }) => {
-  const appUrl = `${FRONTEND_URL}/admin/leaves`;
   await sendMail({
     to: adminEmail,
     subject: `📋 Nouvelle demande de congé — ${employeeName}`,
-    html: `
-      <h2>Nouvelle demande de congé</h2>
-      <table style="border-collapse:collapse;margin:16px 0">
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Employé</td>
-            <td style="padding:6px 0"><strong>${escapeHtml(employeeName)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Type</td>
-            <td style="padding:6px 0"><strong>${escapeHtml(leaveType)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Du</td>
-            <td style="padding:6px 0"><strong>${formatDate(startDate)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Au</td>
-            <td style="padding:6px 0"><strong>${formatDate(endDate)}</strong></td></tr>
-        <tr><td style="padding:6px 16px 6px 0;color:#666">Durée</td>
-            <td style="padding:6px 0"><strong>${workingDays} jour(s) ouvré(s)</strong></td></tr>
-        ${reason ? `<tr><td style="padding:6px 16px 6px 0;color:#666">Motif</td>
-            <td style="padding:6px 0">${escapeHtml(reason)}</td></tr>` : ''}
-      </table>
-      <a href="${appUrl}" style="
-        display:inline-block;padding:10px 20px;background:#4F46E5;
-        color:#fff;border-radius:6px;text-decoration:none;font-weight:bold
-      ">Traiter la demande →</a>
-    `,
+    html: brandedEmail({
+      title: 'Nouvelle demande de congé',
+      bodyHtml: detailsTable([
+        ['Salarié', escapeHtml(employeeName)],
+        ['Type', escapeHtml(leaveType)],
+        ['Du', formatDate(startDate)],
+        ['Au', formatDate(endDate)],
+        ['Durée', `${escapeHtml(workingDays)} jour(s) ouvré(s)`],
+        ['Motif', reason ? escapeHtml(reason) : ''],
+      ]),
+      button: { label: 'Traiter la demande', url: `${FRONTEND_URL}/admin/leaves` },
+    }),
   });
 };
 

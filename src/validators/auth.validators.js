@@ -31,6 +31,12 @@ const loginSchema = z.object({
   password: requiredString('Le mot de passe'),
 });
 
+// Code à 6 chiffres de l'application d'authentification (propriétaire)
+const loginCodeSchema = z.object({
+  challenge: requiredString('La connexion'),
+  code:      z.string({ error: 'Tapez le code à 6 chiffres.' }).trim().regex(/^\d{6}$/, 'Tapez le code à 6 chiffres.'),
+});
+
 const inviteEmployeeSchema = z.object({
   firstName:   requiredString('Le prénom'),
   lastName:    requiredString('Le nom'),
@@ -65,6 +71,7 @@ module.exports = {
   setupAdminSchema,
   setupCompanySchema,
   loginSchema,
+  loginCodeSchema,
   inviteEmployeeSchema,
   acceptInviteSchema,
   changePasswordSchema,

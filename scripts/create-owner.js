@@ -15,6 +15,7 @@ const SITE = process.argv.includes('--local') ? 'http://localhost:5173' : 'https
 
 (async () => {
   await db.query(require('fs').readFileSync(require('path').join(__dirname, '../src/models/owner.schema.sql'), 'utf8'));
+  await db.query(require('fs').readFileSync(require('path').join(__dirname, '../src/models/security.schema.sql'), 'utf8'));
 
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
@@ -22,7 +23,10 @@ const SITE = process.argv.includes('--local') ? 'http://localhost:5173' : 'https
     `INSERT INTO platform_owners (email, name, setup_token_hash, setup_expires)
      VALUES ($1, $2, $3, NOW() + interval '1 hour')
      ON CONFLICT (email) DO UPDATE
-       SET setup_token_hash = EXCLUDED.setup_token_hash, setup_expires = EXCLUDED.setup_expires`,
+       SET setup_token_hash = EXCLUDED.setup_token_hash, setup_expires = EXCLUDED.setup_expires,
+           -- Téléphone perdu : la double authentification est coupée en même
+           -- temps (à réactiver depuis le pilotage, onglet Sécurité)
+           totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL`,
     [EMAIL, NAME, tokenHash]
   );
 

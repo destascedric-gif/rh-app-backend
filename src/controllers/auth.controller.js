@@ -8,6 +8,8 @@ const { syncSubscriptionQuantity } = require('../services/billing.service');
 const { DEFAULT_LEAVE_ACCRUAL } = require('../services/leaves.service');
 const { forgetTodayVisits } = require('../services/visits.service');
 const { escapeHtml } = require('../utils/html');
+const { brandedEmail } = require('../services/emailLayout');
+const { verifyCode } = require('../services/totp.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -28,37 +30,83 @@ const sendResetPasswordEmail = async (email, firstName, resetToken) => {
 
   await sendMail({
     to: email,
-    subject: 'Réinitialisation de votre mot de passe',
-    html: `
-      <h2>Bonjour ${escapeHtml(firstName)},</h2>
-      <p>Vous avez demandé à réinitialiser votre mot de passe. Cliquez sur le lien ci-dessous pour en choisir un nouveau :</p>
-      <a href="${resetUrl}" style="
-        display:inline-block;padding:12px 24px;background:#4F46E5;
-        color:#fff;border-radius:6px;text-decoration:none;font-weight:bold
-      ">Réinitialiser mon mot de passe</a>
-      <p style="color:#888;font-size:12px">Ce lien est valable 1 heure. Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.</p>
-    `,
+    subject: 'Votre nouveau mot de passe Orgaly',
+    html: brandedEmail({
+      title: `Bonjour ${escapeHtml(firstName)},`,
+      bodyHtml: '<p style="margin:0">Vous avez demandé à changer le mot de passe de votre compte Orgaly. Cliquez sur le bouton ci-dessous pour en choisir un nouveau.</p>',
+      button: { label: 'Choisir un nouveau mot de passe', url: resetUrl },
+      note: 'Ce lien est valable 1 heure. Si vous n\'avez rien demandé, ignorez cet e-mail : votre mot de passe actuel reste valable.',
+    }),
   });
 };
 
-// Envoi de l'email d'invitation
-const sendInviteEmail = async (email, firstName, inviteToken) => {
+// Envoi de l'email d'invitation (companyName : nom de l'entreprise qui invite)
+const sendInviteEmail = async (email, firstName, inviteToken, companyName) => {
   const inviteUrl = `${FRONTEND_URL}/accept-invite?token=${inviteToken}`;
+  const company = companyName ? escapeHtml(companyName) : 'Votre employeur';
 
   await sendMail({
     to: email,
-    subject: 'Bienvenue — Créez votre accès RH',
-    html: `
-      <h2>Bonjour ${escapeHtml(firstName)},</h2>
-      <p>Votre compte a été créé. Cliquez sur le lien ci-dessous pour définir votre mot de passe :</p>
-      <a href="${inviteUrl}" style="
-        display:inline-block;padding:12px 24px;background:#4F46E5;
-        color:#fff;border-radius:6px;text-decoration:none;font-weight:bold
-      ">Créer mon mot de passe</a>
-      <p style="color:#888;font-size:12px">Ce lien est valable 48 heures.</p>
-    `,
+    subject: companyName ? `${companyName} vous invite sur Orgaly` : 'Votre accès à Orgaly',
+    html: brandedEmail({
+      title: `Bonjour ${escapeHtml(firstName)},`,
+      bodyHtml: `<p style="margin:0 0 10px">${company} utilise Orgaly pour le planning, les congés et les heures de l'équipe.</p>
+        <p style="margin:0">Créez votre mot de passe pour retrouver votre planning et faire vos demandes de congé, sur votre téléphone comme sur un ordinateur.</p>`,
+      button: { label: 'Créer mon mot de passe', url: inviteUrl },
+      note: 'Ce lien est valable 48 heures. Si vous ne connaissez pas cette entreprise, ignorez cet e-mail.',
+    }),
   });
 };
+
+// Connexion réussie du propriétaire d'Orgaly : jeton + profil
+const ownerSession = async (req, owner) => {
+  await db.query('UPDATE platform_owners SET last_login_at = NOW() WHERE id = $1', [owner.id]);
+  forgetTodayVisits(req); // ses visites du jour ne comptent pas
+  return {
+    token: generateToken({ id: owner.id, email: owner.email, role: 'owner', company_id: null }),
+    user: { id: owner.id, firstName: owner.name, lastName: '', email: owner.email, role: 'owner', companyId: null },
+  };
+};
+
+// POST /api/auth/login/code — 2e étape de connexion du propriétaire quand la
+// double authentification est active : code à 6 chiffres de l'application
+const loginCode = async (req, res) => {
+  const { challenge, code } = req.body;
+  res.locals.actor = { role: 'owner' }; // non journalisé
+  let decoded;
+  try {
+    decoded = jwt.verify(challenge, process.env.JWT_SECRET);
+  } catch {
+    return res.status(401).json({ message: 'Délai dépassé : reprenez la connexion depuis le début.' });
+  }
+  if (decoded.purpose !== 'owner-2fa') {
+    return res.status(401).json({ message: 'Délai dépassé : reprenez la connexion depuis le début.' });
+  }
+  try {
+    const owner = (await db.query(
+      `SELECT id, email, name, totp_secret, totp_last_step FROM platform_owners
+       WHERE id = $1 AND password_hash IS NOT NULL AND totp_enabled_at IS NOT NULL`,
+      [decoded.id]
+    )).rows[0];
+    if (!owner) return res.status(401).json({ message: 'Délai dépassé : reprenez la connexion depuis le début.' });
+    const step = verifyCode(owner.totp_secret, code, owner.totp_last_step);
+    if (step === null) return res.status(401).json({ message: 'Code incorrect. Tapez le code affiché en ce moment dans votre application.' });
+    // Un code ne sert qu'une fois (UPDATE conditionnel : pas de double usage simultané)
+    const used = await db.query(
+      `UPDATE platform_owners SET totp_last_step = $2
+       WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2) RETURNING id`,
+      [owner.id, step]
+    );
+    if (!used.rows.length) return res.status(401).json({ message: 'Code déjà utilisé : attendez le suivant.' });
+    res.json(await ownerSession(req, owner));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
+const companyNameOf = async (companyId) =>
+  (await db.query('SELECT name FROM company WHERE id = $1', [companyId])).rows[0]?.name || null;
 
 // ─────────────────────────────────────────────
 // ÉTAPE 1 : CRÉATION DU COMPTE ADMIN (inscription d'une nouvelle entreprise)
@@ -185,17 +233,22 @@ const login = async (req, res) => {
     // entreprise, même page de connexion que les clients
     if (!user) {
       const owner = (await db.query(
-        'SELECT id, email, name, password_hash FROM platform_owners WHERE email = $1 AND password_hash IS NOT NULL',
+        'SELECT id, email, name, password_hash, totp_enabled_at FROM platform_owners WHERE email = $1 AND password_hash IS NOT NULL',
         [email]
       )).rows[0];
       if (owner && await bcrypt.compare(password, owner.password_hash)) {
-        await db.query('UPDATE platform_owners SET last_login_at = NOW() WHERE id = $1', [owner.id]);
         res.locals.actor = { role: 'owner' }; // non journalisé
-        forgetTodayVisits(req); // ses visites du jour ne comptent pas
-        return res.json({
-          token: generateToken({ id: owner.id, email: owner.email, role: 'owner', company_id: null }),
-          user: { id: owner.id, firstName: owner.name, lastName: '', email: owner.email, role: 'owner', companyId: null },
-        });
+        // Double authentification active : le mot de passe ne suffit pas, il
+        // faut ensuite le code de l'application (POST /api/auth/login/code)
+        if (owner.totp_enabled_at) {
+          const challenge = jwt.sign(
+            { id: owner.id, purpose: 'owner-2fa' },
+            process.env.JWT_SECRET,
+            { expiresIn: '5m' }
+          );
+          return res.json({ needCode: true, challenge });
+        }
+        return res.json(await ownerSession(req, owner));
       }
     }
 
@@ -283,7 +336,7 @@ const inviteEmployee = async (req, res) => {
     // pas la création pour un problème SMTP, mais on remonte l'info au front.
     let emailSent = true;
     try {
-      await sendInviteEmail(email, firstName, inviteToken);
+      await sendInviteEmail(email, firstName, inviteToken, await companyNameOf(companyId));
     } catch (mailErr) {
       console.error('Erreur envoi email invitation :', mailErr.message);
       emailSent = false;
@@ -332,7 +385,7 @@ const resendInvite = async (req, res) => {
 
     let emailSent = true;
     try {
-      await sendInviteEmail(employee.email, employee.first_name, inviteToken);
+      await sendInviteEmail(employee.email, employee.first_name, inviteToken, await companyNameOf(companyId));
     } catch (mailErr) {
       console.error('Erreur renvoi email invitation :', mailErr.message);
       emailSent = false;
@@ -374,6 +427,7 @@ const acceptInvite = async (req, res) => {
     await db.query(
       `UPDATE users
        SET password_hash = $1, invite_accepted = TRUE,
+           password_changed_at = date_trunc('second', NOW()),
            invite_token = NULL, invite_expires = NULL,
            cgu_accepted_at = NOW(), cgu_version = $3,
            updated_at = NOW()
@@ -411,7 +465,7 @@ const changePassword = async (req, res) => {
   const { currentPassword, newPassword } = req.body;
 
   try {
-    const result = await db.query('SELECT password_hash FROM users WHERE id = $1', [userId]);
+    const result = await db.query('SELECT id, email, role, company_id, password_hash FROM users WHERE id = $1', [userId]);
     const user = result.rows[0];
     if (!user) {
       return res.status(404).json({ message: 'Utilisateur introuvable.' });
@@ -424,11 +478,14 @@ const changePassword = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(newPassword, 12);
     await db.query(
-      'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+      // Date arrondie à la seconde : les connexions ouvertes avant (autres
+      // appareils) sont refusées par middleware/auth.js
+      "UPDATE users SET password_hash = $1, password_changed_at = date_trunc('second', NOW()), updated_at = NOW() WHERE id = $2",
       [passwordHash, userId]
     );
 
-    res.json({ message: 'Mot de passe modifié avec succès.' });
+    // Nouveau jeton : l'appareil qui a fait le changement reste connecté
+    res.json({ message: 'Mot de passe modifié avec succès.', token: generateToken(user) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -493,7 +550,8 @@ const resetPassword = async (req, res) => {
 
     await db.query(
       `UPDATE users
-       SET password_hash = $1, reset_token = NULL, reset_expires = NULL, updated_at = NOW()
+       SET password_hash = $1, reset_token = NULL, reset_expires = NULL,
+           password_changed_at = date_trunc('second', NOW()), updated_at = NOW()
        WHERE id = $2`,
       [passwordHash, user.id]
     );
@@ -528,4 +586,5 @@ module.exports = {
   changePassword,
   forgotPassword,
   resetPassword,
+  loginCode,
 };

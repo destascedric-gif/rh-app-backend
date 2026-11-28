@@ -8,7 +8,8 @@
     "dev": "nodemon server.js",
     "demo": "node scripts/demo-seed.js",
     "proprietaire": "node scripts/create-owner.js",
-    "planning-ia": "node scripts/planning-ia-faits.js"
+    "planning-ia": "node scripts/planning-ia-faits.js",
+    "base-essai": "node scripts/test-db.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
@@ -22,6 +23,7 @@
     "jsonwebtoken": "^9.0.2",
     "pdfkit": "^0.15.0",
     "pg": "^8.11.5",
+    "qrcode": "^1.5.4",
     "stripe": "^23.0.0",
     "zod": "^4.5.4"
   },

@@ -51,7 +51,8 @@ const setupPassword = async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 12);
     await db.query(
       `UPDATE platform_owners
-       SET password_hash = $1, setup_token_hash = NULL, setup_expires = NULL
+       SET password_hash = $1, setup_token_hash = NULL, setup_expires = NULL,
+           password_changed_at = date_trunc('second', NOW())
        WHERE id = $2`,
       [passwordHash, owner.id]
     );

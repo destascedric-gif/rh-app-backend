@@ -12,4 +12,9 @@ const ownerSetupSchema = z.object({
     .regex(/[^A-Za-z0-9]/, 'Le mot de passe doit contenir au moins un caractère spécial.'),
 });
 
-module.exports = { ownerSetupSchema };
+// Code à 6 chiffres de l'application d'authentification
+const codeSchema = z.object({
+  code: z.string({ error: 'Tapez le code à 6 chiffres.' }).trim().regex(/^\d{6}$/, 'Tapez le code à 6 chiffres.'),
+});
+
+module.exports = { ownerSetupSchema, codeSchema };

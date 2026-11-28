@@ -8,6 +8,7 @@ const {
   setupAdminSchema,
   setupCompanySchema,
   loginSchema,
+  loginCodeSchema,
   inviteEmployeeSchema,
   acceptInviteSchema,
   changePasswordSchema,
@@ -22,6 +23,8 @@ router.post('/setup/company',  auth, validate(setupCompanySchema),        ctrl.s
 
 // ── Connexion ─────────────────────────────────────────
 router.post('/login', authLimiter, validate(loginSchema), ctrl.login);
+// 2e étape du propriétaire si la double authentification est active
+router.post('/login/code', authLimiter, validate(loginCodeSchema), ctrl.loginCode);
 
 // ── Compte (utilisateur connecté) ────────────────────
 router.put('/change-password', auth, validate(changePasswordSchema), ctrl.changePassword);

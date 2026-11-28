@@ -25,4 +25,12 @@ router.post('/ai/credit', auth, isOwner, validate(creditEventSchema), ctrl.addAi
 router.delete('/ai/credit/:id', auth, isOwner, ctrl.deleteAiCredit);
 router.get('/visits', auth, isOwner, ctrl.getVisits);
 
+// Double authentification du compte propriétaire (28 nov. 2026)
+const security = require('../controllers/ownerSecurity.controller');
+const { codeSchema } = require('../validators/owner.validators');
+router.get('/2fa', auth, isOwner, security.getStatus);
+router.post('/2fa/setup', auth, isOwner, security.startSetup);
+router.post('/2fa/enable', authLimiter, auth, isOwner, validate(codeSchema), security.enable);
+router.post('/2fa/disable', authLimiter, auth, isOwner, validate(codeSchema), security.disable);
+
 module.exports = router;

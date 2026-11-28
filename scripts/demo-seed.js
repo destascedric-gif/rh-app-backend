@@ -66,6 +66,18 @@ const addDays = (d, n) => { const r = new Date(d); r.setDate(r.getDate() + n); r
 const iso = (d) => toLocalDateString(d);
 const mondayOf = (d) => { const r = new Date(d); r.setHours(12, 0, 0, 0); return addDays(r, -((r.getDay() + 6) % 7)); };
 
+// Mot de passe déjà noté dans demo-identifiants.txt : repris tel quel quand
+// le compte est créé sur une base neuve (base d'essai locale, 28 nov. 2026),
+// pour ne jamais écraser le fichier ni changer le mot de passe de la démo.
+const savedPassword = () => {
+  try {
+    const line = fs.readFileSync(CREDENTIALS_FILE, 'utf8').split(/\r?\n/).find((l) => /^Mot de passe/i.test(l));
+    return line ? line.split(':').slice(1).join(':').trim() || null : null;
+  } catch {
+    return null;
+  }
+};
+
 const readablePassword = () =>
   `Tilleuls-${crypto.randomInt(1000, 10000)}-${crypto.randomBytes(2).toString('hex')}`;
 
@@ -112,8 +124,9 @@ const main = async () => {
     );
     console.log('Compte de démonstration existant : données remises à neuf.');
   } else {
-    password = readablePassword();
-    passwordHash = await bcrypt.hash(password, 12);
+    const saved = savedPassword();
+    password = saved ? null : readablePassword(); // null = fichier déjà à jour
+    passwordHash = await bcrypt.hash(saved || password, 12);
     // Plan Pro : la démo compte plus de 5 employés, et l'ajout d'un employé
     // doit rester possible pendant une présentation.
     companyId = (await db.query(

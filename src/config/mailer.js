@@ -1,7 +1,7 @@
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 
 const FROM_EMAIL = process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER;
-const FROM_NAME  = process.env.SMTP_FROM_NAME || 'RH App';
+const FROM_NAME  = process.env.SMTP_FROM_NAME || 'Orgaly';
 
 // Envoi via l'API HTTP de Brevo (https, port 443) plutôt que par SMTP :
 // certains hébergeurs (Railway notamment) bloquent silencieusement les ports
