@@ -14,6 +14,7 @@ router.get('/team', ctrl.getTeamSchedule);          // Planning de l'équipe, si
 
 // ── Admin ─────────────────────────────────────────────
 router.get ('/admin',      isAdmin, ctrl.getAdminSchedule); // Planning tous employés
+router.get ('/admin/pdf',  isAdmin, ctrl.getSchedulePdf);   // PDF du planning d'un mois (accès par entreprise)
 router.post('/',           isAdmin, validate(createShiftSchema), ctrl.createShift);      // Créer un créneau
 router.put ('/:id',        isAdmin, validate(updateShiftSchema), ctrl.updateShift);      // Modifier un créneau
 router.delete('/:id',      isAdmin, ctrl.deleteShift);      // Supprimer un créneau
