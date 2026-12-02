@@ -392,18 +392,13 @@ const getSchedulePdf = async (req, res) => {
   }
   const wanted = String(req.query.userIds ?? '').split(',').filter((id) => UUID_RE.test(id));
 
-  // Accès réservé entreprise par entreprise (colonne company.planning_pdf_enabled,
-  // lue sans planter si elle n'existe pas encore dans la base)
+  // Ouvert à toutes les entreprises (choix de Cédric, 2 déc. 2026)
   const company = (await db.query(
-    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work,
-            COALESCE((to_jsonb(c) ->> 'planning_pdf_enabled')::boolean, FALSE) AS pdf_enabled
+    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work
      FROM company c WHERE c.id = $1`,
     [companyId]
   )).rows[0];
   if (!company) return res.status(404).json({ message: 'Entreprise introuvable.' });
-  if (!company.pdf_enabled) {
-    return res.status(403).json({ message: 'Le PDF du planning n\'est pas encore ouvert pour votre entreprise.' });
-  }
 
   const [year, mon] = month.split('-').map(Number);
   const days = periodDays(year, mon, period);
