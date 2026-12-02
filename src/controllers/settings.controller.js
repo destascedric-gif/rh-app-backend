@@ -11,10 +11,7 @@ const getSettings = async (req, res) => {
               overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
               primary_color, manager_in_schedule, meetings_count_as_work, team_schedule_visible,
               open_days, pentecost_monday_worked, idcc, collective_agreement,
-              ai_planning_enabled,
-              -- Lu ainsi pour ne rien casser si la colonne n'est pas encore
-              -- ajoutée à la base (planning_pdf.schema.sql) : réponse « non »
-              COALESCE((to_jsonb(company) ->> 'planning_pdf_enabled')::boolean, FALSE) AS planning_pdf_enabled
+              ai_planning_enabled
        FROM company WHERE id = $1`,
       [companyId]
     );
