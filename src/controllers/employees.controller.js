@@ -601,17 +601,23 @@ const getMonthlySummary = async (req, res) => {
       [id, companyId, periodStart, periodEnd]
     );
 
-    const payslipResult = await db.query(
+    // Paie sur demande (2 déc. 2026) : pas de bulletin dans le récap si la
+    // paie n'est pas activée pour l'entreprise
+    const payrollEnabled = Boolean((await db.query(
+      'SELECT payroll_enabled FROM company WHERE id = $1', [companyId]
+    )).rows[0]?.payroll_enabled);
+    const payslipResult = payrollEnabled ? await db.query(
       `SELECT gross_amount, net_amount, file_url
        FROM payslips
        WHERE user_id = $1 AND company_id = $2 AND period_month = $3 AND period_year = $4`,
       [id, companyId, month, year]
-    );
+    ) : { rows: [] };
 
     res.json({
       totalHours: parseFloat(totalHours.toFixed(2)),
       daysWorked,
       leaveDays: leavesResult.rows.map((r) => ({ leaveType: r.leave_type, days: parseFloat(r.days) })),
+      payrollEnabled,
       payslip: payslipResult.rows[0] || null,
     });
   } catch (err) {

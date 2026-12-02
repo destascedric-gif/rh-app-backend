@@ -19,6 +19,8 @@ router.get('/health/history', auth, isOwner, ctrl.getHealthHistory);
 router.get('/companies/:id', auth, isOwner, ctrl.getCompany);
 // Interrupteur de l'option « IA avancée » d'une entreprise
 router.patch('/companies/:id/ai', auth, isOwner, ctrl.setCompanyAi);
+// Interrupteur « Paie » d'une entreprise (paie sur demande, 2 déc. 2026)
+router.patch('/companies/:id/payroll', auth, isOwner, ctrl.setCompanyPayroll);
 // Intelligence artificielle (dépenses, crédit estimé) et visites du site
 router.get('/ai', auth, isOwner, ctrl.getAi);
 router.post('/ai/credit', auth, isOwner, validate(creditEventSchema), ctrl.addAiCredit);

@@ -109,7 +109,7 @@ const getStats = async (req, res) => {
       // Activité : dernière trace connue dans le planning, les congés, le
       // pointage ou l'équipe (le journal des actions viendra s'y ajouter)
       db.query(
-        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at,
+        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
                 (SELECT count(*) FROM users u
                    WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active)::int AS employees,
@@ -259,7 +259,7 @@ const getCompany = async (req, res) => {
 
   try {
     const company = (await db.query(
-      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at,
+      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
               (SELECT count(*) FROM users u WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active AND u.invite_accepted)::int AS employees,
               (SELECT count(*) FROM users u WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active AND NOT u.invite_accepted)::int AS pending_invites,
@@ -347,6 +347,31 @@ const setCompanyAi = async (req, res) => {
   }
 };
 
+// PATCH /api/owner/companies/:id/payroll  { enabled: true|false } —
+// interrupteur « Paie » de la fiche entreprise (2 déc. 2026) : la paie est
+// cachée par défaut ; Cédric l'active lui-même après avoir prévenu le gérant
+// que les bulletins sont indicatifs. Couper n'efface aucun bulletin.
+const setCompanyPayroll = async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(404).json({ message: 'Entreprise introuvable.' });
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ message: 'Valeur invalide.' });
+
+  try {
+    const result = await db.query(
+      `UPDATE company c
+       SET payroll_enabled = $3
+       WHERE c.id = $2 AND ${REAL_COMPANY}
+       RETURNING payroll_enabled`,
+      [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
+    );
+    if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
 // ── Intelligence artificielle : dépenses et crédit (11 nov. 2026) ──
 const aiUsage = require('../services/aiUsage.service');
 const visits = require('../services/visits.service');
@@ -398,5 +423,5 @@ const getVisits = async (req, res) => {
 };
 
 module.exports = {
-  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, getAi, addAiCredit, deleteAiCredit, getVisits,
+  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, getAi, addAiCredit, deleteAiCredit, getVisits,
 };
