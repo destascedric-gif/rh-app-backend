@@ -1,6 +1,8 @@
 const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { recomputeUsedLeave } = require('../services/leaveBalance.service');
+const { extraMinutesForDay } = require('../services/meetingHours.service');
+const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -353,7 +355,145 @@ const deleteShift = async (req, res) => {
   }
 };
 
+// ─────────────────────────────────────────────
+// PDF DU PLANNING D'UN MOIS (gérant, 2 déc. 2026)
+// ─────────────────────────────────────────────
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const timeToMin = (t) => {
+  const [h, m] = String(t).slice(0, 5).split(':').map(Number);
+  return h * 60 + m;
+};
+
+// Date d'édition en heure de Paris : « 2 décembre 2026 », « 1er mars 2027 »
+const editedOnText = (date = new Date()) => {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric',
+  }).formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.day === '1' ? '1er' : parts.day} ${parts.month} ${parts.year}`;
+};
+
+// GET /api/schedule/admin/pdf?month=2026-12&layout=ensemble|semaines&period=semaines|mois&userIds=id1,id2
+// layout : « ensemble » (vue d'ensemble) ou « semaines » (semaine par
+// semaine) ; period : semaines complètes (lundi → dimanche, par défaut) ou
+// du 1er au dernier jour du mois ; userIds : salariés choisis dans le menu
+// des employés (tous sinon).
+const getSchedulePdf = async (req, res) => {
+  const { companyId } = req.user;
+  const month = String(req.query.month ?? '');
+  const layout = req.query.layout ?? 'semaines';
+  const period = req.query.period ?? 'semaines';
+
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({ message: 'Mois invalide.' });
+  }
+  if (!['ensemble', 'semaines'].includes(layout) || !['semaines', 'mois'].includes(period)) {
+    return res.status(400).json({ message: 'Mise en page ou période invalide.' });
+  }
+  const wanted = String(req.query.userIds ?? '').split(',').filter((id) => UUID_RE.test(id));
+
+  // Accès réservé entreprise par entreprise (colonne company.planning_pdf_enabled,
+  // lue sans planter si elle n'existe pas encore dans la base)
+  const company = (await db.query(
+    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work,
+            COALESCE((to_jsonb(c) ->> 'planning_pdf_enabled')::boolean, FALSE) AS pdf_enabled
+     FROM company c WHERE c.id = $1`,
+    [companyId]
+  )).rows[0];
+  if (!company) return res.status(404).json({ message: 'Entreprise introuvable.' });
+  if (!company.pdf_enabled) {
+    return res.status(403).json({ message: 'Le PDF du planning n\'est pas encore ouvert pour votre entreprise.' });
+  }
+
+  const [year, mon] = month.split('-').map(Number);
+  const days = periodDays(year, mon, period);
+  const start = days[0];
+  const end = days[days.length - 1];
+
+  // Personnes du planning, dans l'ordre de l'écran (même liste que
+  // GET /api/employees?planning=1 : le gérant s'il est dans le planning)
+  const people = (await db.query(
+    `SELECT u.id, u.first_name, u.last_name, u.role, u.is_active, u.weekly_hours,
+            CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title
+     FROM users u
+     JOIN company c ON c.id = u.company_id
+     WHERE u.company_id = $1
+       AND (u.role = 'employee' OR (u.role = 'admin' AND c.manager_in_schedule))
+     ORDER BY u.schedule_order NULLS LAST, (u.role = 'admin') DESC, u.last_name, u.first_name`,
+    [companyId]
+  )).rows;
+
+  const shifts = await enrichShifts((await db.query(
+    'SELECT * FROM shifts WHERE company_id = $1 AND date BETWEEN $2 AND $3',
+    [companyId, start, end]
+  )).rows);
+
+  // Salariés partis : seulement s'ils ont encore des créneaux sur la période
+  const withShifts = new Set(shifts.map((s) => s.user_id));
+  let shown = people.filter((p) => p.is_active !== false || withShifts.has(p.id));
+  if (wanted.length > 0) shown = shown.filter((p) => wanted.includes(p.id));
+  if (shown.length === 0) {
+    return res.status(400).json({ message: 'Aucun salarié à mettre dans le PDF.' });
+  }
+
+  const meetings = (await db.query(
+    `SELECT m.id, m.title, m.date, m.start_time, m.end_time,
+            COALESCE(array_agg(mp.user_id::text) FILTER (WHERE mp.user_id IS NOT NULL), '{}') AS participants
+     FROM meetings m
+     LEFT JOIN meeting_participants mp ON mp.meeting_id = m.id
+     WHERE m.company_id = $1 AND m.date BETWEEN $2 AND $3
+     GROUP BY m.id`,
+    [companyId, start, end]
+  )).rows.map((m) => ({ ...m, date: toLocalDateString(m.date) }));
+
+  // Réunions hors créneau comptées comme travail, si l'entreprise l'a
+  // choisi : même calcul que la colonne Total de la vue Semaine
+  const extraMinutes = {};
+  if (company.meetings_count_as_work) {
+    for (const p of shown) {
+      const byDay = {};
+      for (const m of meetings) {
+        if (m.participants.includes(p.id)) (byDay[m.date] ??= []).push([timeToMin(m.start_time), timeToMin(m.end_time)]);
+      }
+      for (const [day, intervals] of Object.entries(byDay)) {
+        const shift = shifts.find((s) => s.user_id === p.id && s.date === day);
+        (extraMinutes[p.id] ??= {})[day] = extraMinutesForDay(intervals, shift, shift?.breaks ?? []);
+      }
+    }
+  }
+
+  const templates = (await db.query(
+    'SELECT name, start_time, end_time, color FROM shift_templates WHERE company_id = $1 ORDER BY start_time, name',
+    [companyId]
+  )).rows;
+
+  // Couleur de l'entreprise (l'ancienne valeur par défaut = bleu d'Orgaly,
+  // comme normalizePrimaryColor côté écran)
+  const primary = !company.primary_color || company.primary_color.toUpperCase() === '#1C4ED8'
+    ? '#3457D5' : company.primary_color;
+
+  const pdf = await generateSchedulePdf({
+    layout, period, year, month: mon,
+    company: { ...company, primary_color: primary },
+    people: shown,
+    shifts,
+    extraMinutes,
+    templates,
+    meetings,
+    filtered: wanted.length > 0,
+    editedOn: editedOnText(),
+  });
+
+  const title = `Planning ${MONTH_NAMES[mon - 1]} ${year}`;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition',
+    `attachment; filename="Planning-${month}.pdf"; filename*=UTF-8''${encodeURIComponent(`${title}.pdf`)}`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(pdf);
+};
+
 module.exports = {
+  getSchedulePdf,
   getAdminSchedule,
   getMySchedule,
   getTeamSchedule,
