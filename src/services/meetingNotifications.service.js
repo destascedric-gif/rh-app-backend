@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { frDate } = require('../utils/date');
 
 // ─────────────────────────────────────────────
 // NOTIFICATIONS DE RÉUNION
@@ -12,8 +13,7 @@ const db = require('../config/db');
 const todayInFrance = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
 
 // '2026-11-10' → 'mardi 10 novembre'
-const dayLabel = (date) => new Date(`${date}T12:00:00Z`)
-  .toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const dayLabel = (date) => frDate(`${date}T12:00:00Z`, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 
 // '14:00' → '14h', '14:30' → '14h30'
 const timeLabel = (t) => {

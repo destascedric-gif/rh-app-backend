@@ -10,4 +10,20 @@ const toLocalDateString = (d) => {
   return `${y}-${m}-${day}`;
 };
 
-module.exports = { toLocalDateString };
+// Date en français avec « 1er » pour le premier jour du mois (« 1er janvier »,
+// pas « 1 janvier » ; 4 déc. 2026). Comme toLocaleDateString('fr-FR', options) ;
+// seules les dates dont le mois est en lettres sont retouchées.
+const frDate = (d, options = {}) => {
+  const date = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(date.getTime())) return date.toLocaleDateString('fr-FR', options);
+  const monthInLetters = options.month === 'long' || options.month === 'short';
+  return new Intl.DateTimeFormat('fr-FR', options)
+    .formatToParts(date)
+    .map((p) => {
+      if (p.type !== 'day' || !monthInLetters) return p.value;
+      return Number(p.value) === 1 ? '1er' : String(Number(p.value));
+    })
+    .join('');
+};
+
+module.exports = { toLocalDateString, frDate };

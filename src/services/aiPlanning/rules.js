@@ -10,6 +10,7 @@
 const {
   addDays, toMin, fromMin, workedMinutes, isPresentAt, formatHours,
 } = require('./time');
+const { frDate } = require('../../utils/date');
 
 const PROTECTED_TYPES = ['conge', 'absence'];
 const MAX_DAY_MIN = 10 * 60;        // 10 h de travail par jour
@@ -28,8 +29,7 @@ const titlesText = (titles) => (titles.length < 2
   ? titles.join('')
   : `${titles.slice(0, -1).join(', ')} ou ${titles[titles.length - 1]}`);
 
-const frenchDate = (iso) => new Date(`${iso}T12:00:00Z`)
-  .toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const frenchDate = (iso) => frDate(`${iso}T12:00:00Z`, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 
 /**
  * @param {object}   p
