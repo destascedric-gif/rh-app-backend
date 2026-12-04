@@ -1,9 +1,10 @@
 const { sendMail, FRONTEND_URL } = require('../config/mailer');
 const { escapeHtml } = require('../utils/html');
 const { brandedEmail, detailsTable } = require('./emailLayout');
+const { frDate } = require('../utils/date');
 
-const formatDate = (d) =>
-  new Date(d).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
+// « 1er janvier 2027 », « 5 janvier 2027 »
+const formatDate = (d) => frDate(d, { day: 'numeric', month: 'long', year: 'numeric' });
 
 // Email envoyé à l'employé quand sa demande est approuvée
 const sendLeaveApproved = async ({ email, firstName, leaveType, startDate, endDate, workingDays }) => {

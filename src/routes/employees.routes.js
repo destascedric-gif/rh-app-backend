@@ -3,6 +3,7 @@ const router   = express.Router();
 const auth     = require('../middleware/auth');
 const isAdmin  = require('../middleware/isAdmin');
 const validate = require('../middleware/validate');
+const requirePayroll = require('../middleware/requirePayroll');
 const {
   updateEmployeeSchema,
   addDocumentSchema,
@@ -37,7 +38,7 @@ router.delete('/:id', isAdmin, ctrl.deactivateEmployee);  // Désactiver (soft d
 router.put   ('/:id/reactivate', isAdmin, ctrl.reactivateEmployee); // Réactiver
 
 // ── Onglets de la fiche ───────────────────────────────
-router.get   ('/:id/payslips',   isAdmin, ctrl.getPayslips);   // Bulletins de paie
+router.get   ('/:id/payslips',   isAdmin, requirePayroll, ctrl.getPayslips);   // Bulletins de paie (si la paie est activée)
 router.get   ('/:id/documents',  isAdmin, ctrl.getDocuments);  // Documents
 router.post  ('/:id/documents',  isAdmin, validate(addDocumentSchema), ctrl.addDocument);   // Ajouter un doc
 router.get   ('/:id/timesheets', isAdmin, ctrl.getTimesheets); // Pointage
