@@ -187,8 +187,33 @@ const getActivity = async (req, res) => {
        LIMIT $2`,
       params
     );
+
+    // Vrai nombre d'actions de chaque jour affiché (4 déc. 2026) : avant, le
+    // titre « Lundi 1er déc. · N actions » ne comptait que les lignes chargées,
+    // donc le dernier jour de la liste était sous-compté. Mêmes filtres, jours
+    // de Paris, du jour de la plus ancienne ligne chargée à aujourd'hui.
+    const dayTotals = {};
+    const oldest = result.rows[result.rows.length - 1]?.created_at;
+    if (oldest) {
+      const totalsParams = [...params];
+      totalsParams[1] = oldest; // $2 : date de la plus ancienne ligne (au lieu de la limite)
+      const totals = await db.query(
+        `SELECT to_char(a.created_at AT TIME ZONE 'Europe/Paris', 'YYYY-MM-DD') AS day,
+                count(*)::int AS total,
+                count(*) FILTER (WHERE a.status <> 'ok')::int AS issues
+         FROM activity_log a
+         WHERE a.action <> 'EMAIL'
+           AND (a.company_id IS NULL OR a.company_id NOT IN ${DEMO_COMPANIES})${filters}
+           AND a.created_at >= (date_trunc('day', $2::timestamptz AT TIME ZONE 'Europe/Paris') AT TIME ZONE 'Europe/Paris')
+         GROUP BY 1`,
+        totalsParams
+      );
+      totals.rows.forEach((t) => { dayTotals[t.day] = { total: t.total, issues: t.issues }; });
+    }
+
     res.json({
       retention_days: RETENTION_DAYS,
+      day_totals: dayTotals,
       entries: result.rows.map((r) => ({
         id: r.id,
         created_at: r.created_at,
