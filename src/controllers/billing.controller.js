@@ -1,7 +1,7 @@
 const db     = require('../config/db');
 const stripe = require('../config/stripe');
 const { FRONTEND_URL, sendMail, DEMO_EMAIL_DOMAIN } = require('../config/mailer');
-const { CGV_VERSION }  = require('../config/legal');
+const { CGV_VERSION, cgvCheckboxText } = require('../config/legal');
 const {
   PRICING,
   AI_PRICE,
@@ -135,12 +135,10 @@ const createCheckoutSession = async (req, res) => {
       await db.query('UPDATE company SET stripe_customer_id = $1 WHERE id = $2', [customerId, companyId]);
     }
 
-    // Preuve d'acceptation des CGV (case cochée côté frontend, exigée par le validateur)
-    await db.query(
-      'UPDATE company SET cgv_accepted_at = NOW(), cgv_version = $1 WHERE id = $2',
-      [CGV_VERSION, companyId]
-    );
-
+    // CGV (4 déc. 2026) : la case « J'accepte les CGV » est sur la page Stripe
+    // (consent_collection) ; Stripe bloque le paiement tant qu'elle n'est pas
+    // cochée. L'acceptation est enregistrée à la fin du paiement (webhook
+    // checkout.session.completed, recordCgvAcceptance), plus à l'ouverture.
     const session = await stripe.checkout.sessions.create({
       mode:                 'subscription',
       customer:             customerId,
@@ -156,8 +154,16 @@ const createCheckoutSession = async (req, res) => {
       customer_update:      { name: 'auto', address: 'auto' },
       // Codes promo créés par Cédric dans Stripe (ex. Black Friday)
       allow_promotion_codes: true,
-      // Explique la quantité affichée par Stripe (« × 3 » = salariés payants)
-      custom_text:          { submit: { message: checkoutMessage(product, interval, employees) } },
+      // Case à cocher obligatoire « J'accepte les CGV » (adresse des CGV à
+      // renseigner dans Stripe : Paramètres → Informations publiques)
+      consent_collection:   { terms_of_service: 'required' },
+      custom_text: {
+        // Explique la quantité affichée par Stripe (« × 3 » = salariés payants)
+        submit: { message: checkoutMessage(product, interval, employees) },
+        terms_of_service_acceptance: { message: cgvCheckboxText(FRONTEND_URL) },
+      },
+      // Version des CGV affichée sur la case, relue par le webhook
+      metadata:             { cgvVersion: CGV_VERSION },
       success_url:          `${FRONTEND_URL}/abonnement?statut=succes`,
       cancel_url:           `${FRONTEND_URL}/abonnement?statut=annule`,
     });
@@ -196,6 +202,18 @@ const createPortalSession = async (req, res) => {
   }
 };
 
+// Preuve d'acceptation des CGV : la case cochée sur la page Stripe
+// (consent.terms_of_service = 'accepted'), avec la date du paiement et la
+// version affichée sur la case. Stripe garde aussi cette preuve sur la
+// session de paiement (tableau de bord → paiement → session).
+const recordCgvAcceptance = async (session, eventCreated) => {
+  if (session.consent?.terms_of_service !== 'accepted' || !session.client_reference_id) return;
+  await db.query(
+    'UPDATE company SET cgv_accepted_at = to_timestamp($1), cgv_version = $2 WHERE id = $3',
+    [eventCreated || Math.floor(Date.now() / 1000), session.metadata?.cgvVersion || CGV_VERSION, session.client_reference_id]
+  );
+};
+
 // POST /api/billing/webhook — appelé par Stripe (corps brut, signature vérifiée)
 const handleWebhook = async (req, res) => {
   if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET) return billingDisabled(res);
@@ -221,6 +239,7 @@ const handleWebhook = async (req, res) => {
         if (session.mode === 'subscription' && session.subscription) {
           await applySubscription(await stripe.subscriptions.retrieve(session.subscription));
         }
+        await recordCgvAcceptance(session, event.created);
         break;
       }
       case 'customer.subscription.created':
