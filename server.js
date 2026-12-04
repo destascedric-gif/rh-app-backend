@@ -23,6 +23,7 @@ const aiPlanningRoutes = require('./src/routes/aiPlanning.routes');
 const meetingsRoutes = require('./src/routes/meetings.routes');
 const ownerRoutes    = require('./src/routes/owner.routes');
 const { activityMiddleware, startActivityPurge } = require('./src/services/activityLog.service');
+const { startRetention } = require('./src/services/retention.service');
 const billingRoutes  = require('./src/routes/billing.routes');
 const billingCtrl    = require('./src/controllers/billing.controller');
 
@@ -108,6 +109,7 @@ process.on('unhandledRejection', (err) => {
 startActivityPurge();
 startVisitsPurge();
 startHealthHistory();
+startRetention(); // comptes inactifs depuis 2 ans : avertis puis supprimés (RGPD)
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Serveur RH démarré sur le port ${PORT}`);

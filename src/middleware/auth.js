@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const db  = require('../config/db');
+const { touchCompany } = require('../services/retention.service');
 
 // Vérifie que le token JWT est valide, puis (audit du 28 nov. 2026) que le
 // compte existe toujours et n'a pas été désactivé : avant, un salarié retiré
@@ -42,6 +43,9 @@ const authMiddleware = async (req, res, next) => {
       if (row.stale) {
         return res.status(401).json({ message: 'Votre mot de passe a été changé : reconnectez-vous.' });
       }
+      // Dernière activité de l'entreprise (suppression des comptes inactifs
+      // depuis 2 ans, 4 déc. 2026) : sans attendre, au plus une fois par heure
+      touchCompany(decoded.companyId);
     } catch (err) {
       console.error(err);
       return res.status(500).json({ message: 'Erreur serveur.' });

@@ -17,6 +17,7 @@ const withPrice = (c) => {
   };
 };
 const { labelOf, RETENTION_DAYS } = require('../services/activityLog.service');
+const { deleteCompany } = require('../services/retention.service');
 const { getLast24h, getDailyHistory } = require('../services/healthHistory.service');
 
 // ─────────────────────────────────────────────
@@ -285,6 +286,8 @@ const getCompany = async (req, res) => {
   try {
     const company = (await db.query(
       `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled,
+              c.stripe_ai_subscription_id IS NOT NULL AS ai_billed_via_stripe,
+              c.last_active_at, c.deletion_notice_at, c.deletion_reminder_at, c.deletion_planned_at,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
               (SELECT count(*) FROM users u WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active AND u.invite_accepted)::int AS employees,
               (SELECT count(*) FROM users u WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active AND NOT u.invite_accepted)::int AS pending_invites,
@@ -397,6 +400,52 @@ const setCompanyPayroll = async (req, res) => {
   }
 };
 
+// DELETE /api/owner/companies/:id  { confirmName } — fermeture du compte à
+// la demande du client (CGU art. 11, DPA art. 9 : données effacées au plus
+// tard 90 jours après la fermeture ; 4 déc. 2026). Suppression immédiate et
+// définitive, comme pour un compte inactif depuis 2 ans : même petite fiche
+// gardée 5 ans. Le nom de l'entreprise doit être retapé. Refusée tant qu'un
+// abonnement payant court (à résilier d'abord dans Stripe, sinon Stripe
+// continuerait à prélever). Démo exclue.
+const sameName = (a, b) => String(a ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+  === String(b ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+const removeCompany = async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(404).json({ message: 'Entreprise introuvable.' });
+
+  try {
+    const company = (await db.query(
+      `SELECT c.name, c.plan, c.stripe_ai_subscription_id FROM company c
+       WHERE c.id = $2 AND ${REAL_COMPANY}`,
+      [DEMO_EMAIL_DOMAIN, id]
+    )).rows[0];
+    if (!company) return res.status(404).json({ message: 'Entreprise introuvable.' });
+    if (company.plan === 'pro' || company.stripe_ai_subscription_id) {
+      return res.status(409).json({
+        message: 'Cette entreprise a encore un abonnement payant en cours. Résiliez-le d\'abord dans Stripe (avec effet immédiat), puis recommencez.',
+      });
+    }
+    if (!sameName(req.body?.confirmName, company.name)) {
+      return res.status(400).json({ message: 'Le nom tapé ne correspond pas au nom de l\'entreprise.' });
+    }
+
+    const deleted = await deleteCompany(id, 'demande', {
+      text: `SELECT c.id, c.name, c.last_active_at FROM company c
+             WHERE c.id = $2 AND ${REAL_COMPANY}
+               AND c.plan <> 'pro' AND c.stripe_ai_subscription_id IS NULL
+             FOR UPDATE`,
+      values: [DEMO_EMAIL_DOMAIN, id],
+    });
+    if (!deleted) return res.status(409).json({ message: 'Suppression impossible : rechargez la page et réessayez.' });
+    console.log(`Entreprise supprimée à la demande du client (${id})`);
+    res.json({ deleted: true, name: deleted.name });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
 // ── Intelligence artificielle : dépenses et crédit (11 nov. 2026) ──
 const aiUsage = require('../services/aiUsage.service');
 const visits = require('../services/visits.service');
@@ -448,5 +497,5 @@ const getVisits = async (req, res) => {
 };
 
 module.exports = {
-  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, getAi, addAiCredit, deleteAiCredit, getVisits,
+  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
 };

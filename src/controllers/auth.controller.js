@@ -7,6 +7,7 @@ const { CGU_VERSION } = require('../config/legal');
 const { syncSubscriptionQuantity } = require('../services/billing.service');
 const { DEFAULT_LEAVE_ACCRUAL } = require('../services/leaves.service');
 const { forgetTodayVisits } = require('../services/visits.service');
+const { touchCompany } = require('../services/retention.service');
 const { escapeHtml } = require('../utils/html');
 const { brandedEmail } = require('../services/emailLayout');
 const { verifyCode } = require('../services/totp.service');
@@ -271,6 +272,7 @@ const login = async (req, res) => {
     // Une personne qui a un compte n'est pas un visiteur à convaincre :
     // ses visites du jour sur les pages publiques sont retirées du compteur
     forgetTodayVisits(req);
+    touchCompany(user.company_id); // dernière activité (comptes inactifs)
 
     const token = generateToken(user);
 
