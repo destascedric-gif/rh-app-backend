@@ -22,9 +22,11 @@ const MONTHS_SHORT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin',
 const DAYS_SHORT = ['Lun.', 'Mar.', 'Mer.', 'Jeu.', 'Ven.', 'Sam.', 'Dim.'];
 const DAYS_LETTER = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
 
+// Style revu le 4 déc. 2026 (Cédric : « plus arrondi », « moins
+// compressé », une couleur simple par créneau au lieu de la bande + fond)
 const C = {
-  ink: '#1C1A17', muted: '#5F574C', light: '#8A8072', border: '#E2D9CA', borderDark: '#C7BBA7',
-  subtle: '#FAF8F4', zebra: '#FCFBF8', grey: '#EFEDE8', free: '#2B3245', over: '#9A5B12',
+  ink: '#1C1A17', muted: '#5F574C', light: '#8A8072', border: '#E8E1D6', borderDark: '#D6CCBC',
+  subtle: '#F7F4EE', grey: '#EEECE7', closed: '#F5F3EF', free: '#2B3245', over: '#9A5B12',
 };
 const M = 28; // marges (points)
 
@@ -39,6 +41,27 @@ const toHex = (ch) => `#${ch.map((v) => Math.round(v).toString(16).padStart(2, '
 const tint = (hex, part) => toHex(channels(hex).map((v) => 255 - (255 - v) * part));
 const shade = (hex, part) => toHex(channels(hex).map((v) => v * part));
 const validColor = (hex) => /^#[0-9a-f]{6}$/i.test(String(hex ?? ''));
+
+// Case arrondie pleine
+const box = (doc, x, y, w, h, r, color) => doc.roundedRect(x, y, w, h, Math.min(r, w / 2, h / 2)).fill(color);
+// Bandeau d'en-tête d'un tableau : coins du haut arrondis, bas droit
+const headBand = (doc, x, y, w, h, r, color) => {
+  doc.save();
+  doc.roundedRect(x, y, w, h + r + 2, r).clip();
+  doc.rect(x, y, w, h).fill(color);
+  doc.restore();
+};
+// Créneau de travail : fond clair uni et texte foncé de la même couleur ;
+// horaire libre (sans horaire type) : blanc à fin contour, comme à l'écran
+const workColors = (s) => (validColor(s.color)
+  ? { bg: tint(s.color, 0.2), fg: shade(s.color, 0.58) }
+  : { bg: '#FFFFFF', fg: C.free, line: C.free });
+const workBox = (doc, x, y, w, h, r, s) => {
+  const { bg, fg, line } = workColors(s);
+  if (line) doc.roundedRect(x + 0.4, y + 0.4, w - 0.8, h - 0.8, Math.min(r, w / 2, h / 2)).lineWidth(0.7).fillAndStroke(bg, line);
+  else box(doc, x, y, w, h, r, bg);
+  return fg;
+};
 
 // Espaces insécables fines (dates, nombres) : la police standard des PDF ne
 // les connaît pas (voir pdf.service.js) → espace normale
@@ -134,7 +157,7 @@ const holidayNames = (years, pentecostWorked) => {
 
 const prepare = (input) => {
   const { year, month, period, company } = input;
-  const days = periodDays(year, month, period);
+  let days = periodDays(year, month, period);
   const monthPrefix = `${year}-${String(month).padStart(2, '0')}`;
   const inMonth = (s) => s.startsWith(monthPrefix);
   const years = [...new Set(days.map((s) => Number(s.slice(0, 4))))];
@@ -144,6 +167,21 @@ const prepare = (input) => {
   const shiftByKey = new Map();
   for (const s of input.shifts) shiftByKey.set(`${s.user_id}|${s.date}`, s);
   const shiftOf = (userId, day) => shiftByKey.get(`${userId}|${day}`);
+  const someoneWorks = (day) => input.people.some((p) => {
+    const s = shiftOf(p.id, day);
+    return s && (s.type || 'travail') === 'travail';
+  });
+
+  // Semaines complètes : une semaine à cheval sur le mois d'avant ou d'après
+  // n'est gardée que si elle contient au moins un jour du mois où la boutique
+  // est ouverte (jour férié non compté) ou où quelqu'un travaille. Ex. :
+  // novembre 2026 commence un dimanche férié → la semaine du 26 octobre,
+  // vide pour ce mois, n'apparaît plus (remarque de Cédric, 4 déc. 2026).
+  if (period === 'semaines') {
+    const useful = (d) => inMonth(d) && ((openDays[weekday(d)] === '1' && !holidays.has(d)) || someoneWorks(d));
+    if (days.length > 7 && !inMonth(days[0]) && !days.slice(0, 7).some(useful)) days = days.slice(7);
+    if (days.length > 7 && !inMonth(days[days.length - 1]) && !days.slice(-7).some(useful)) days = days.slice(0, -7);
+  }
   const extraOf = (userId, day) => input.extraMinutes?.[userId]?.[day] ?? 0;
   const minutesOf = (userId, day) => {
     const s = shiftOf(userId, day);
@@ -153,8 +191,7 @@ const prepare = (input) => {
   const totalOver = (userId, list) => list.reduce((sum, d) => sum + minutesOf(userId, d), 0);
 
   // Jour fermé sans aucun créneau de travail : colonne étroite
-  const narrow = (day) => openDays[weekday(day)] === '0'
-    && !input.people.some((p) => { const s = shiftOf(p.id, day); return s && (s.type || 'travail') === 'travail'; });
+  const narrow = (day) => openDays[weekday(day)] === '0' && !someoneWorks(day);
 
   const primary = validColor(company.primary_color) ? company.primary_color : '#3457D5';
   return { ...input, days, inMonth, holidays, shiftOf, minutesOf, totalOver, narrow, primary };
@@ -184,7 +221,7 @@ const header = (doc, P, title) => {
      .text('Heures prévues au planning, pauses déduites', W - M - 230, M + 14, { width: 230, align: 'right' })
      .text(`Édité le ${clean(P.editedOn)}`, W - M - 230, M + 25, { width: 230, align: 'right' });
   doc.rect(M, M + 46, W - 2 * M, 1.5).fill(P.primary);
-  return M + 56;
+  return M + 60;
 };
 
 const footers = (doc) => {
@@ -211,26 +248,28 @@ const legend = (doc, P, x, y, maxW, extra) => {
     { kind: 'holiday', label: 'Jour férié' },
   ];
   if (extra) items.push({ kind: 'text', label: extra });
-  doc.font('Helvetica').fontSize(6.8);
+  doc.font('Helvetica').fontSize(7);
   let cx = x, cy = y;
   for (const it of items) {
-    const w = (it.kind === 'text' ? 0 : 12) + doc.widthOfString(it.label);
-    if (cx > x && cx + w > x + maxW) { cx = x; cy += 11; }
-    if (it.kind === 'tpl') { doc.rect(cx, cy, 9, 7).fill(tint(it.color, 0.14)); doc.rect(cx, cy, 2, 7).fill(it.color); }
-    if (it.kind === 'free') doc.rect(cx + 0.5, cy + 0.5, 8, 6).lineWidth(0.8).fillAndStroke('#fff', C.free);
-    if (it.kind === 'leave') doc.rect(cx, cy, 9, 7).fill(C.grey);
-    if (it.kind === 'holiday') doc.rect(cx, cy, 9, 7).fill(tint(P.primary, 0.12));
+    const w = (it.kind === 'text' ? 0 : 15) + doc.widthOfString(it.label);
+    if (cx > x && cx + w > x + maxW) { cx = x; cy += 13; }
+    if (it.kind === 'tpl') box(doc, cx, cy - 1, 11, 9, 2.5, tint(it.color, 0.2));
+    if (it.kind === 'free') doc.roundedRect(cx + 0.4, cy - 0.6, 10.2, 8.2, 2.5).lineWidth(0.7).fillAndStroke('#fff', C.free);
+    if (it.kind === 'leave') box(doc, cx, cy - 1, 11, 9, 2.5, C.grey);
+    if (it.kind === 'holiday') box(doc, cx, cy - 1, 11, 9, 2.5, tint(P.primary, 0.14));
     doc.fillColor(it.kind === 'text' ? C.over : C.muted)
-       .text(it.label, cx + (it.kind === 'text' ? 0 : 12), cy + 0.5, { lineBreak: false });
-    cx += w + 14;
+       .text(it.label, cx + (it.kind === 'text' ? 0 : 15), cy + 0.5, { lineBreak: false });
+    cx += w + 18;
   }
-  return cy - y + 11;
+  return cy - y + 13;
 };
 
 // Réunions de la période (seulement celles des personnes affichées)
 const meetingsText = (P) => {
   const ids = new Set(P.people.map((p) => p.id));
+  const shownDays = new Set(P.days);
   const list = P.meetings
+    .filter((m) => shownDays.has(m.date))
     .filter((m) => !m.participants?.length || m.participants.some((id) => ids.has(id)))
     .sort((a, b) => `${a.date}${a.start_time}`.localeCompare(`${b.date}${b.start_time}`));
   if (list.length === 0) return '';
@@ -267,13 +306,13 @@ const drawOverview = (doc, P) => {
   const spanX = ([i, j]) => [colX[i], colX[j] + colW(j)];
   const timeSize = Math.max(5.2, Math.min(6.6, (DAY_W - 2.4) / 2.62));
   const labelSize = Math.max(4.8, Math.min(5.8, (DAY_W - 2) / 2.95));
-  const WEEK_H = 13, HEAD_H = 24, ROW_H = 32;
+  const WEEK_H = 16, HEAD_H = 26, ROW_H = 35, R = 6;
   const totalLabel = P.period === 'semaines' ? `${shortDate(days[0])} – ${shortDate(days[days.length - 1])}` : 'du mois';
 
   const drawHead = (y) => {
     for (const sp of spans) {
       const [x0, x1] = spanX(sp);
-      doc.rect(x0 + 0.5, y, x1 - x0 - 1, WEEK_H - 2).fill(C.subtle);
+      box(doc, x0 + 1.5, y, x1 - x0 - 3, WEEK_H - 4, 3, C.subtle);
       const t1 = `Sem. ${isoWeek(days[sp[0]])}`;
       const t2 = `  ·  ${shortDate(days[sp[0]])} – ${shortDate(days[sp[1]])}`;
       doc.fontSize(6.5);
@@ -282,44 +321,45 @@ const drawOverview = (doc, P) => {
       const room = x1 - x0 - 4;
       if (w1 + w2 <= room) {
         const tx = x0 + (x1 - x0 - w1 - w2) / 2;
-        doc.font('Helvetica-Bold').fillColor(C.muted).text(t1, tx, y + 3, { lineBreak: false });
-        doc.font('Helvetica').fillColor(C.muted).text(t2, tx + w1, y + 3, { lineBreak: false });
+        doc.font('Helvetica-Bold').fillColor(C.muted).text(t1, tx, y + 3.2, { lineBreak: false });
+        doc.font('Helvetica').fillColor(C.muted).text(t2, tx + w1, y + 3.2, { lineBreak: false });
       } else if (w1 <= room) {
-        doc.font('Helvetica-Bold').fillColor(C.muted).text(t1, x0, y + 3, { width: x1 - x0, align: 'center', lineBreak: false });
+        doc.font('Helvetica-Bold').fillColor(C.muted).text(t1, x0, y + 3.2, { width: x1 - x0, align: 'center', lineBreak: false });
       }
     }
     y += WEEK_H;
+    headBand(doc, M, y, W, HEAD_H, R, C.subtle);
     days.forEach((d, k) => {
       const hol = P.holidays.get(d);
       const out = !P.inMonth(d);
-      if (hol) doc.rect(colX[k], y, colW(k), HEAD_H).fill(tint(P.primary, 0.26));
+      if (hol) doc.rect(colX[k], y, colW(k), HEAD_H).fill(tint(P.primary, 0.16));
       else if (P.narrow(d)) doc.rect(colX[k], y, colW(k), HEAD_H).fill(C.grey);
       if (P.narrow(d)) {
         doc.font('Helvetica').fontSize(5.5).fillColor(C.light)
-           .text(DAYS_LETTER[weekday(d)], colX[k], y + 4, { width: colW(k), align: 'center', lineBreak: false })
-           .text(String(dayNum(d)), colX[k], y + 13, { width: colW(k), align: 'center', lineBreak: false });
+           .text(DAYS_LETTER[weekday(d)], colX[k], y + 5, { width: colW(k), align: 'center', lineBreak: false })
+           .text(String(dayNum(d)), colX[k], y + 14, { width: colW(k), align: 'center', lineBreak: false });
         return;
       }
       doc.font('Helvetica').fontSize(out ? 5.8 : 6.5).fillColor(C.muted)
-         .text(out ? MONTHS_SHORT[monthIdx(d)] : DAYS_LETTER[weekday(d)], colX[k], y + 3, { width: colW(k), align: 'center', lineBreak: false });
+         .text(out ? MONTHS_SHORT[monthIdx(d)] : DAYS_LETTER[weekday(d)], colX[k], y + 4, { width: colW(k), align: 'center', lineBreak: false });
       doc.font('Helvetica-Bold').fontSize(9).fillColor(out ? C.light : C.ink)
-         .text(String(dayNum(d)), colX[k], y + 12, { width: colW(k), align: 'center', lineBreak: false });
+         .text(String(dayNum(d)), colX[k], y + 13.5, { width: colW(k), align: 'center', lineBreak: false });
     });
     doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted)
-       .text('Salarié', M + 4, y + 12, { lineBreak: false })
-       .text('Total', totalX, y + 6, { width: TOTAL_W, align: 'center', lineBreak: false })
+       .text('Salarié', M + 6, y + 13, { lineBreak: false })
+       .text('Total', totalX, y + 7, { width: TOTAL_W, align: 'center', lineBreak: false })
        .font('Helvetica').fontSize(5.5)
-       .text(totalLabel, totalX, y + 14, { width: TOTAL_W, align: 'center', lineBreak: false });
+       .text(totalLabel, totalX, y + 15, { width: TOTAL_W, align: 'center', lineBreak: false });
     return y + HEAD_H;
   };
 
   // Cadre, traits des semaines, changement de mois, nom des fériés
   const drawFrame = (top, bottom, headH, withHolidayNames) => {
-    for (const [i] of spans.slice(1)) doc.moveTo(colX[i], top).lineTo(colX[i], bottom).lineWidth(1).stroke(C.borderDark);
-    doc.moveTo(totalX, top).lineTo(totalX, bottom).lineWidth(1).stroke(C.borderDark);
-    doc.moveTo(M + NAME_W, top).lineTo(M + NAME_W, bottom).lineWidth(1).stroke(C.borderDark);
-    doc.rect(M, top, W, bottom - top).lineWidth(1).stroke(C.borderDark);
-    doc.moveTo(M, top + headH).lineTo(M + W, top + headH).lineWidth(1).stroke(C.borderDark);
+    for (const [i] of spans.slice(1)) doc.moveTo(colX[i], top).lineTo(colX[i], bottom).lineWidth(0.8).stroke(C.borderDark);
+    doc.moveTo(totalX, top).lineTo(totalX, bottom).lineWidth(0.8).stroke(C.borderDark);
+    doc.moveTo(M + NAME_W, top).lineTo(M + NAME_W, bottom).lineWidth(0.8).stroke(C.borderDark);
+    doc.moveTo(M, top + headH).lineTo(M + W, top + headH).lineWidth(0.8).stroke(C.border);
+    doc.roundedRect(M, top, W, bottom - top, R).lineWidth(0.9).stroke(C.borderDark);
     if (!withHolidayNames) return;
     days.forEach((d, k) => {
       if (k > 0 && monthIdx(d) !== monthIdx(days[k - 1])) {
@@ -354,48 +394,45 @@ const drawOverview = (doc, P) => {
       top = y + WEEK_H;
       y = drawHead(y);
     }
-    if (r % 2 === 1) doc.rect(M, y, W, ROW_H).fill(C.zebra);
+    if (r > 0) doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.5).stroke(C.border);
     doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink);
-    doc.text(fit(doc, fullName(p), NAME_W - 8), M + 4, y + (p.job_title ? 7.5 : 12), { lineBreak: false });
+    doc.text(fit(doc, fullName(p), NAME_W - 10), M + 6, y + (p.job_title ? 9 : 13.5), { lineBreak: false });
     if (p.job_title) {
       doc.font('Helvetica').fontSize(6.3).fillColor(C.light);
-      doc.text(fit(doc, clean(p.job_title), NAME_W - 8), M + 4, y + 18.5, { lineBreak: false });
+      doc.text(fit(doc, clean(p.job_title), NAME_W - 10), M + 6, y + 20, { lineBreak: false });
     }
     days.forEach((d, k) => {
       const x = colX[k], w = colW(k);
-      if (P.holidays.get(d) && !P.narrow(d)) doc.rect(x, y, w, ROW_H).fill(tint(P.primary, 0.18));
-      if (P.narrow(d)) { doc.rect(x, y, w, ROW_H).fill(C.grey); return; }
+      if (P.holidays.get(d) && !P.narrow(d)) doc.rect(x, y, w, ROW_H).fill(tint(P.primary, 0.1));
+      if (P.narrow(d)) { doc.rect(x, y, w, ROW_H).fill(C.closed); return; }
       const s = P.shiftOf(p.id, d);
       if (!s) return;
-      const bx = x + 0.8, bw = w - 1.6, by = y + 2, bh = ROW_H - 4;
+      const bx = x + 1.1, bw = w - 2.2, by = y + 3, bh = ROW_H - 6;
       if ((s.type || 'travail') === 'travail') {
-        const color = validColor(s.color) ? s.color : null;
-        if (color) { doc.rect(bx, by, bw, bh).fill(tint(color, 0.14)); doc.rect(bx, by, 1.1, bh).fill(color); }
-        else doc.rect(bx + 0.4, by + 0.4, bw - 0.8, bh - 0.8).lineWidth(0.8).fillAndStroke('#fff', C.free);
-        doc.font('Helvetica-Bold').fontSize(timeSize).fillColor(color ? shade(color, 0.7) : C.free)
-           .text(hhmm(s.start_time), bx + 1, y + 8.5, { width: bw - 1, align: 'center', lineBreak: false })
-           .text(hhmm(s.end_time), bx + 1, y + 17.5, { width: bw - 1, align: 'center', lineBreak: false });
+        const fg = workBox(doc, bx, by, bw, bh, 3, s);
+        doc.font('Helvetica-Bold').fontSize(timeSize).fillColor(fg)
+           .text(hhmm(s.start_time), bx, y + 10, { width: bw, align: 'center', lineBreak: false })
+           .text(hhmm(s.end_time), bx, y + 19.5, { width: bw, align: 'center', lineBreak: false });
       } else if (s.type === 'repos') {
         doc.font('Helvetica').fontSize(labelSize).fillColor(C.light)
-           .text('Repos', x, y + 13, { width: w, align: 'center', lineBreak: false });
+           .text('Repos', x, y + 14.5, { width: w, align: 'center', lineBreak: false });
       } else {
-        doc.rect(bx, by, bw, bh).fill(C.grey);
-        doc.font('Helvetica-Bold').fontSize(labelSize).fillColor(C.muted)
-           .text(leaveLabel(s, true), x, y + 13, { width: w, align: 'center', lineBreak: false });
+        box(doc, bx, by, bw, bh, 3, C.grey);
+        doc.font('Helvetica-Oblique').fontSize(labelSize).fillColor(C.muted)
+           .text(leaveLabel(s, true), x, y + 14.5, { width: w, align: 'center', lineBreak: false });
       }
     });
     doc.font('Helvetica-Bold').fontSize(9).fillColor(C.ink)
-       .text(fmtH(P.totalOver(p.id, days)), totalX, y + 12, { width: TOTAL_W, align: 'center', lineBreak: false });
+       .text(fmtH(P.totalOver(p.id, days)), totalX, y + 13.5, { width: TOTAL_W, align: 'center', lineBreak: false });
     y += ROW_H;
-    doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.5).stroke(C.border);
   });
   drawFrame(top, y, HEAD_H, true);
 
   // Heures par semaine, alignées sous chaque semaine du tableau
-  const SUM_HEAD = 14, SUM_ROW = 14;
+  const SUM_HEAD = 17, SUM_ROW = 16;
   const drawSumHead = (yy) => {
-    doc.rect(M, yy, W, SUM_HEAD).fill(C.subtle);
-    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted).text('Heures par semaine', M + 4, yy + 4, { lineBreak: false });
+    headBand(doc, M, yy, W, SUM_HEAD, R, C.subtle);
+    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted).text('Heures par semaine', M + 6, yy + 5.5, { lineBreak: false });
     for (const sp of spans) {
       const [x0, x1] = spanX(sp);
       const partial = sp[1] - sp[0] < 6;
@@ -403,20 +440,20 @@ const drawOverview = (doc, P) => {
       doc.font('Helvetica-Bold').fontSize(6.5);
       if (doc.widthOfString(label) > x1 - x0 - 4) label = partial ? 'incompl.' : `S${isoWeek(days[sp[0]])}`;
       if (doc.widthOfString(label) <= x1 - x0 - 2) {
-        doc.fillColor(C.muted).text(label, x0, yy + 4, { width: x1 - x0, align: 'center', lineBreak: false });
+        doc.fillColor(C.muted).text(label, x0, yy + 5.5, { width: x1 - x0, align: 'center', lineBreak: false });
       }
     }
-    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted).text('Total', totalX, yy + 4, { width: TOTAL_W, align: 'center', lineBreak: false });
+    doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted).text('Total', totalX, yy + 5.5, { width: TOTAL_W, align: 'center', lineBreak: false });
     return yy + SUM_HEAD;
   };
-  y += 14;
+  y += 18;
   if (y + SUM_HEAD + SUM_ROW * Math.min(P.people.length, 3) > bottomLimit()) {
     doc.addPage();
     y = header(doc, P, 'Vue d\'ensemble (suite)');
   }
   let sumTop = y;
   y = drawSumHead(y);
-  for (const p of P.people) {
+  P.people.forEach((p, r) => {
     if (y + SUM_ROW > bottomLimit()) {
       drawFrame(sumTop, y, SUM_HEAD, false);
       doc.addPage();
@@ -424,27 +461,27 @@ const drawOverview = (doc, P) => {
       sumTop = y;
       y = drawSumHead(y);
     }
+    if (r > 0 && y > sumTop + SUM_HEAD) doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.4).stroke(C.border);
     doc.font('Helvetica').fontSize(7.5).fillColor(C.ink);
-    doc.text(fit(doc, fullName(p), NAME_W - 8), M + 4, y + 3.8, { lineBreak: false });
+    doc.text(fit(doc, fullName(p), NAME_W - 10), M + 6, y + 4.6, { lineBreak: false });
     for (const sp of spans) {
       const [x0, x1] = spanX(sp);
       const min = P.totalOver(p.id, days.slice(sp[0], sp[1] + 1));
       const full = sp[1] - sp[0] === 6;
       doc.font('Helvetica-Bold').fontSize(7.5).fillColor(full && overContract(p, min) ? C.over : C.ink)
-         .text(fmtH(min), x0, y + 3.8, { width: x1 - x0, align: 'center', lineBreak: false });
+         .text(fmtH(min), x0, y + 4.6, { width: x1 - x0, align: 'center', lineBreak: false });
     }
     doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.ink)
-       .text(fmtH(P.totalOver(p.id, days)), totalX, y + 3.8, { width: TOTAL_W, align: 'center', lineBreak: false });
+       .text(fmtH(P.totalOver(p.id, days)), totalX, y + 4.6, { width: TOTAL_W, align: 'center', lineBreak: false });
     y += SUM_ROW;
-    doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.4).stroke(C.border);
-  }
+  });
   drawFrame(sumTop, y, SUM_HEAD, false);
 
   // Légende et réunions
   const meet = meetingsText(P);
   doc.font('Helvetica').fontSize(7);
   const meetH = meet ? doc.heightOfString(meet, { width: W }) + 4 : 0;
-  if (y + 12 + 24 + meetH > bottomLimit()) { doc.addPage(); y = header(doc, P, 'Vue d\'ensemble (suite)'); } else y += 10;
+  if (y + 14 + 26 + meetH > bottomLimit()) { doc.addPage(); y = header(doc, P, 'Vue d\'ensemble (suite)'); } else y += 13;
   y += legend(doc, P, M, y, W, 'En orange : semaine au-dessus du contrat.') + 3;
   if (meet) doc.font('Helvetica').fontSize(7).fillColor(C.muted).text(meet, M, y, { width: W });
 };
@@ -454,8 +491,8 @@ const drawOverview = (doc, P) => {
 const drawWeeks = (doc, P) => {
   const W = doc.page.width - 2 * M;
   const bottomLimit = () => doc.page.height - M - 16;
-  const NAME_W = 98, TOTAL_W = 40, NARROW_W = 20;
-  const HEAD_H = 21, ROW_H = 18, GAP = 7;
+  const NAME_W = 100, TOTAL_W = 44, NARROW_W = 22;
+  const HEAD_H = 26, ROW_H = 23, GAP = 12, R = 6;
   const mondays = [];
   for (const [i] of weekSpans(P.days)) mondays.push(addDays(P.days[i], -weekday(P.days[i])));
 
@@ -475,44 +512,44 @@ const drawWeeks = (doc, P) => {
     const partial = week.some((day) => !shown(day));
 
     const drawHead = (yy) => {
-      doc.rect(M, yy, W, HEAD_H).fill(C.subtle);
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(C.ink)
-         .text(`Semaine ${isoWeek(monday)}`, M + 5, yy + 3.5, { lineBreak: false });
-      doc.font('Helvetica').fontSize(6.5).fillColor(C.muted)
-         .text(`${shortDate(week[0])} – ${shortDate(week[6])}`, M + 5, yy + 12.5, { lineBreak: false });
+      headBand(doc, M, yy, W, HEAD_H, R, C.subtle);
+      doc.font('Helvetica-Bold').fontSize(9).fillColor(C.ink)
+         .text(`Semaine ${isoWeek(monday)}`, M + 7, yy + 5, { lineBreak: false });
+      doc.font('Helvetica').fontSize(6.8).fillColor(C.muted)
+         .text(`${shortDate(week[0])} – ${shortDate(week[6])}`, M + 7, yy + 15.5, { lineBreak: false });
       week.forEach((day, d) => {
         const x = colX[d], w = colW(d);
         const hol = P.holidays.get(day);
-        if (hol && shown(day) && !narrowCol[d]) doc.rect(x, yy, w, HEAD_H).fill(tint(P.primary, 0.26));
+        if (hol && shown(day) && !narrowCol[d]) doc.rect(x, yy, w, HEAD_H).fill(tint(P.primary, 0.16));
         if (narrowCol[d]) {
-          doc.font('Helvetica').fontSize(5.5).fillColor(C.light)
-             .text(DAYS_SHORT[d], x, yy + 4, { width: w, align: 'center', lineBreak: false })
-             .text(String(dayNum(day)), x, yy + 12, { width: w, align: 'center', lineBreak: false });
+          doc.font('Helvetica').fontSize(5.8).fillColor(C.light)
+             .text(DAYS_SHORT[d], x, yy + 5.5, { width: w, align: 'center', lineBreak: false })
+             .text(String(dayNum(day)), x, yy + 15, { width: w, align: 'center', lineBreak: false });
           return;
         }
-        doc.font('Helvetica-Bold').fontSize(7.5).fillColor(shown(day) ? C.ink : C.light)
-           .text(`${DAYS_SHORT[d]} ${dayNum(day) === 1 ? '1er' : dayNum(day)}`, x, yy + 4, { width: w, align: 'center', lineBreak: false });
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(shown(day) ? C.ink : C.light)
+           .text(`${DAYS_SHORT[d]} ${dayNum(day) === 1 ? '1er' : dayNum(day)}`, x, yy + 5.5, { width: w, align: 'center', lineBreak: false });
         if (hol && shown(day)) {
-          doc.font('Helvetica-Bold').fontSize(6).fillColor(P.primary);
-          doc.text(fit(doc, `Férié · ${hol}`, w - 4), x, yy + 12.5, { width: w, align: 'center', lineBreak: false });
+          doc.font('Helvetica-Bold').fontSize(6.3).fillColor(P.primary);
+          doc.text(fit(doc, `Férié · ${hol}`, w - 4), x, yy + 15.5, { width: w, align: 'center', lineBreak: false });
         } else if (!P.inMonth(day)) {
-          doc.font('Helvetica').fontSize(6).fillColor(C.light)
-             .text(MONTHS[monthIdx(day)], x, yy + 12.5, { width: w, align: 'center', lineBreak: false });
+          doc.font('Helvetica').fontSize(6.3).fillColor(C.light)
+             .text(MONTHS[monthIdx(day)], x, yy + 15.5, { width: w, align: 'center', lineBreak: false });
         }
       });
-      doc.font('Helvetica-Bold').fontSize(7).fillColor(C.muted)
-         .text('Total', totalX, yy + (partial ? 4.5 : 7.5), { width: TOTAL_W, align: 'center', lineBreak: false });
+      doc.font('Helvetica-Bold').fontSize(7.3).fillColor(C.muted)
+         .text('Total', totalX, yy + (partial ? 5.5 : 10), { width: TOTAL_W, align: 'center', lineBreak: false });
       if (partial) {
-        doc.font('Helvetica').fontSize(5.5).fillColor(C.light)
-           .text('incomplète', totalX, yy + 12.5, { width: TOTAL_W, align: 'center', lineBreak: false });
+        doc.font('Helvetica').fontSize(5.8).fillColor(C.light)
+           .text('incomplète', totalX, yy + 15.5, { width: TOTAL_W, align: 'center', lineBreak: false });
       }
       return yy + HEAD_H;
     };
     const drawFrame = (top, bottom) => {
       doc.moveTo(M + NAME_W, top).lineTo(M + NAME_W, bottom).lineWidth(0.8).stroke(C.borderDark);
       doc.moveTo(totalX, top).lineTo(totalX, bottom).lineWidth(0.8).stroke(C.borderDark);
-      doc.moveTo(M, top + HEAD_H).lineTo(M + W, top + HEAD_H).lineWidth(0.8).stroke(C.borderDark);
-      doc.rect(M, top, W, bottom - top).lineWidth(0.8).stroke(C.borderDark);
+      doc.moveTo(M, top + HEAD_H).lineTo(M + W, top + HEAD_H).lineWidth(0.8).stroke(C.border);
+      doc.roundedRect(M, top, W, bottom - top, R).lineWidth(0.9).stroke(C.borderDark);
     };
 
     // Toute la semaine sur la page si possible, sinon page suivante
@@ -523,50 +560,47 @@ const drawWeeks = (doc, P) => {
     }
     let top = y;
     y = drawHead(y);
-    for (const p of P.people) {
+    P.people.forEach((p, r) => {
       if (y + ROW_H > bottomLimit()) { // équipe trop grande pour une page
         drawFrame(top, y);
         doc.addPage();
         y = header(doc, P, 'Semaine par semaine (suite)');
         top = y;
         y = drawHead(y);
-      }
-      doc.font('Helvetica-Bold').fontSize(7.8).fillColor(C.ink);
-      doc.text(fit(doc, fullName(p), NAME_W - 9), M + 5, y + 5.5, { lineBreak: false });
+      } else if (r > 0) doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.4).stroke(C.border);
+      doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink);
+      doc.text(fit(doc, fullName(p), NAME_W - 12), M + 7, y + 8, { lineBreak: false });
       week.forEach((day, d) => {
         const x = colX[d], w = colW(d);
-        if (!shown(day) || narrowCol[d]) { doc.rect(x, y, w, ROW_H).fill(C.grey); return; }
-        if (P.holidays.get(day)) doc.rect(x, y, w, ROW_H).fill(tint(P.primary, 0.18));
+        if (!shown(day) || narrowCol[d]) { doc.rect(x, y, w, ROW_H).fill(C.closed); return; }
+        if (P.holidays.get(day)) doc.rect(x, y, w, ROW_H).fill(tint(P.primary, 0.1));
         const s = P.shiftOf(p.id, day);
         if (!s) return;
-        const px = x + 2, pw = w - 4, py = y + 1.5, ph = ROW_H - 3;
+        const px = x + 2.5, pw = w - 5, py = y + 2.5, ph = ROW_H - 5;
         if ((s.type || 'travail') === 'travail') {
-          const color = validColor(s.color) ? s.color : null;
-          if (color) { doc.rect(px, py, pw, ph).fill(tint(color, 0.13)); doc.rect(px, py, 2, ph).fill(color); }
-          else doc.rect(px + 0.4, py + 0.4, pw - 0.8, ph - 0.8).lineWidth(0.8).fillAndStroke('#fff', C.free);
+          const fg = workBox(doc, px, py, pw, ph, 4, s);
           const breaks = s.breaks ?? [];
-          doc.font('Helvetica-Bold').fontSize(7.3).fillColor(color ? shade(color, 0.7) : C.free)
-             .text(`${hhmm(s.start_time)} – ${hhmm(s.end_time)}`, px + 2, py + (breaks.length ? 2 : 4.5), { width: pw - 2, align: 'center', lineBreak: false });
+          doc.font('Helvetica-Bold').fontSize(7.6).fillColor(fg)
+             .text(`${hhmm(s.start_time)} – ${hhmm(s.end_time)}`, px, py + (breaks.length ? 2.6 : 5.6), { width: pw, align: 'center', lineBreak: false });
           if (breaks.length) {
             const txt = breaks.length === 1
               ? `pause ${hhmm(breaks[0].start_time)}–${hhmm(breaks[0].end_time)}`
               : `${breaks.length} pauses`;
-            doc.font('Helvetica').fontSize(5.6).fillColor(C.muted)
-               .text(txt, px + 2, py + 9.6, { width: pw - 2, align: 'center', lineBreak: false });
+            doc.font('Helvetica').fontSize(5.8).fillColor(C.muted)
+               .text(txt, px, py + 10.6, { width: pw, align: 'center', lineBreak: false });
           }
         } else if (s.type === 'repos') {
-          doc.font('Helvetica').fontSize(6.5).fillColor(C.light).text('Repos', x, y + 6, { width: w, align: 'center', lineBreak: false });
+          doc.font('Helvetica').fontSize(6.8).fillColor(C.light).text('Repos', x, y + 8.3, { width: w, align: 'center', lineBreak: false });
         } else {
-          doc.rect(px, py, pw, ph).fill(C.grey);
-          doc.font('Helvetica-Bold').fontSize(6.5).fillColor(C.muted).text(leaveLabel(s, false), x, y + 6, { width: w, align: 'center', lineBreak: false });
+          box(doc, px, py, pw, ph, 4, C.grey);
+          doc.font('Helvetica-Oblique').fontSize(6.8).fillColor(C.muted).text(leaveLabel(s, false), x, y + 8.3, { width: w, align: 'center', lineBreak: false });
         }
       });
       const min = P.totalOver(p.id, week.filter(shown));
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(!partial && overContract(p, min) ? C.over : C.ink)
-         .text(fmtH(min), totalX, y + 5.5, { width: TOTAL_W, align: 'center', lineBreak: false });
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(!partial && overContract(p, min) ? C.over : C.ink)
+         .text(fmtH(min), totalX, y + 7.8, { width: TOTAL_W, align: 'center', lineBreak: false });
       y += ROW_H;
-      doc.moveTo(M, y).lineTo(M + W, y).lineWidth(0.4).stroke(C.border);
-    }
+    });
     drawFrame(top, y);
     y += GAP;
   }
@@ -579,25 +613,25 @@ const drawWeeks = (doc, P) => {
   const parts = P.people.map((p) => `${clean(p.first_name)} ${fmtH(P.totalOver(p.id, P.days))}`);
   const meet = meetingsText(P);
   doc.font('Helvetica-Bold').fontSize(7.5);
-  const labelW = doc.widthOfString(totLabel) + 6;
+  const labelW = doc.widthOfString(totLabel) + 8;
   doc.font('Helvetica');
   const placed = [];
   let lx = M + labelW, ly = 0;
   for (const part of parts) {
     const w = doc.widthOfString(part);
-    if (lx > M + labelW && lx + w > M + W) { lx = M + labelW; ly += 10; }
+    if (lx > M + labelW && lx + w > M + W) { lx = M + labelW; ly += 11; }
     placed.push({ part, x: lx, dy: ly });
-    lx += w + 14;
+    lx += w + 16;
   }
   doc.fontSize(6.8);
-  const need = ly + 10 + 5 + 13 + (meet ? doc.heightOfString(meet, { width: W }) : 0);
+  const need = ly + 11 + 7 + 15 + (meet ? doc.heightOfString(meet, { width: W }) : 0);
   // Le pied de page (numéro de page) reste libre en dessous
   if (y + need > doc.page.height - M - 8) { doc.addPage(); y = header(doc, P, 'Semaine par semaine (suite)'); }
   doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.ink).text(totLabel, M, y, { lineBreak: false });
   doc.font('Helvetica').fillColor(C.muted);
   for (const { part, x, dy } of placed) doc.text(part, x, y + dy, { lineBreak: false });
-  y += ly + 15;
-  y += legend(doc, P, M, y, W, 'En orange : semaine au-dessus du contrat.') + 2;
+  y += ly + 18;
+  y += legend(doc, P, M, y, W, 'En orange : semaine au-dessus du contrat.') + 3;
   if (meet) doc.font('Helvetica').fontSize(6.8).fillColor(C.muted).text(meet, M, y, { width: W });
 };
 
