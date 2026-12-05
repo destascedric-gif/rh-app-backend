@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { requiredString, optionalText, optionalEnum, optionalEmail, optionalTime, numberLike, optionalDate, optionalNumber } = require('./common');
+const { userSiteFields } = require('./sites.validators');
 
 const CONTRACT_TYPES = ['CDI', 'CDD', 'Alternance', 'Stage', 'Freelance'];
 const WORK_TIMES = ['Temps plein', 'Temps partiel'];
@@ -20,6 +21,8 @@ const updateEmployeeSchema = z.object({
   hireDate:     optionalDate('La date d\'embauche'),
   grossSalary:  optionalNumber('Le salaire brut'),
   birthDate:    optionalDate('La date de naissance'),
+  // Multi-magasins (5 déc. 2026)
+  ...userSiteFields,
 });
 
 const addDocumentSchema = z.object({

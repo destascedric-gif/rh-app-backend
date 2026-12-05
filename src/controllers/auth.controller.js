@@ -11,6 +11,7 @@ const { touchCompany } = require('../services/retention.service');
 const { escapeHtml } = require('../utils/html');
 const { brandedEmail } = require('../services/emailLayout');
 const { verifyCode } = require('../services/totp.service');
+const { setUserSites } = require('../services/sites.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -299,7 +300,10 @@ const login = async (req, res) => {
 
 // POST /api/auth/invite — Créer un employé et envoyer l'invitation
 const inviteEmployee = async (req, res) => {
-  const { firstName, lastName, email, jobTitle, hireDate, grossSalary, workTime, weeklyHours } = req.body;
+  const {
+    firstName, lastName, email, jobTitle, hireDate, grossSalary, workTime, weeklyHours,
+    siteId, backupSiteIds,
+  } = req.body;
   const companyId = req.user.companyId;
 
   try {
@@ -323,15 +327,32 @@ const inviteEmployee = async (req, res) => {
       effectiveWeeklyHours = companyResult.rows[0]?.default_weekly_hours ?? 35;
     }
 
-    // Crée l'employé sans mot de passe
-    await db.query(
-      `INSERT INTO users
-         (company_id, first_name, last_name, email, role, job_title, hire_date,
-          gross_salary, work_time, weekly_hours, invite_token, invite_expires, invite_accepted)
-       VALUES ($1,$2,$3,$4,'employee',$5,$6,$7,$8,$9,$10,$11,FALSE)`,
-      [companyId, firstName, lastName, email, jobTitle, hireDate, grossSalary,
-       workTime || null, effectiveWeeklyHours, inviteToken, inviteExpires]
-    );
+    // Crée l'employé sans mot de passe, avec son magasin (multi-magasins) :
+    // rien n'est créé si le magasin n'est pas à l'entreprise
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const created = (await client.query(
+        `INSERT INTO users
+           (company_id, first_name, last_name, email, role, job_title, hire_date,
+            gross_salary, work_time, weekly_hours, invite_token, invite_expires, invite_accepted)
+         VALUES ($1,$2,$3,$4,'employee',$5,$6,$7,$8,$9,$10,$11,FALSE)
+         RETURNING id`,
+        [companyId, firstName, lastName, email, jobTitle, hireDate, grossSalary,
+         workTime || null, effectiveWeeklyHours, inviteToken, inviteExpires]
+      )).rows[0];
+      const siteError = await setUserSites({ client, companyId, userId: created.id, siteId, backupSiteIds });
+      if (siteError) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ message: siteError });
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
     await syncSubscriptionQuantity(companyId);
 
     // L'employé est créé même si l'email échoue à partir d'ici — on ne bloque

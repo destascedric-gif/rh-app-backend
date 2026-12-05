@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { requiredString, optionalText, email, optionalDate, optionalNumber } = require('./common');
+const { userSiteFields } = require('./sites.validators');
 
 const password = (label = 'Le mot de passe') => {
   const message = `${label} doit faire au moins 8 caractères.`;
@@ -46,6 +47,8 @@ const inviteEmployeeSchema = z.object({
   grossSalary: optionalNumber('Le salaire brut'),
   workTime:    optionalText(),
   weeklyHours: optionalNumber('Les heures hebdomadaires'),
+  // Multi-magasins (5 déc. 2026)
+  ...userSiteFields,
 });
 
 const acceptInviteSchema = z.object({

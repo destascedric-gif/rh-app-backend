@@ -1,6 +1,13 @@
 const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { syncSubscriptionQuantity } = require('../services/billing.service');
+const { setUserSites } = require('../services/sites.service');
+
+// Multi-magasins (5 déc. 2026) : magasin principal du salarié (celui de
+// l'entreprise si site_id est vide) et magasins où il peut venir en renfort
+const SITE_COLUMNS = `
+         COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS site_id,
+         COALESCE((SELECT array_agg(us.site_id) FROM user_sites us WHERE us.user_id = u.id), '{}') AS backup_site_ids`;
 
 // GET /api/employees/timesheets/pending — tous les pointages en attente de
 // validation de l'entreprise (pour le tableau de bord admin)
@@ -44,7 +51,7 @@ const getEmployees = async (req, res) => {
          u.id, u.first_name, u.last_name, u.email, u.phone, u.role,
          CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title,
          u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted
+         u.hire_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS}
        FROM users u
        JOIN company c ON c.id = u.company_id
        WHERE u.company_id = $1
@@ -130,12 +137,12 @@ const getEmployee = async (req, res) => {
   try {
     const result = await db.query(
       `SELECT
-         id, first_name, last_name, email, phone,
-         job_title, department, contract_type, work_time, weekly_hours,
-         hire_date, gross_salary, birth_date,
-         photo_url, is_active, invite_accepted, created_at
-       FROM users
-       WHERE id = $1 AND company_id = $2`,
+         u.id, u.first_name, u.last_name, u.email, u.phone,
+         u.job_title, u.department, u.contract_type, u.work_time, u.weekly_hours,
+         u.hire_date, u.gross_salary, u.birth_date,
+         u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS}
+       FROM users u
+       WHERE u.id = $1 AND u.company_id = $2`,
       [id, companyId]
     );
 
@@ -161,12 +168,13 @@ const updateEmployee = async (req, res) => {
   const {
     firstName, lastName, email, phone,
     jobTitle, department, contractType, workTime, weeklyHours,
-    hireDate, grossSalary, birthDate,
+    hireDate, grossSalary, birthDate, siteId, backupSiteIds,
   } = req.body;
 
+  const client = await db.connect();
   try {
     // Vérifie que l'employé appartient bien à cette entreprise
-    const check = await db.query(
+    const check = await client.query(
       'SELECT id FROM users WHERE id = $1 AND company_id = $2',
       [id, companyId]
     );
@@ -174,7 +182,16 @@ const updateEmployee = async (req, res) => {
       return res.status(404).json({ message: 'Employé introuvable.' });
     }
 
-    const result = await db.query(
+    await client.query('BEGIN');
+    // Magasin principal et renforts (multi-magasins) : refusés en bloc si un
+    // magasin n'est pas à l'entreprise
+    const siteError = await setUserSites({ client, companyId, userId: id, siteId, backupSiteIds });
+    if (siteError) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: siteError });
+    }
+
+    const result = await client.query(
       `UPDATE users SET
          first_name      = COALESCE($1,  first_name),
          last_name       = COALESCE($2,  last_name),
@@ -195,11 +212,15 @@ const updateEmployee = async (req, res) => {
        contractType, workTime, weeklyHours || null, hireDate, grossSalary, birthDate,
        id]
     );
+    await client.query('COMMIT');
 
     res.json({ message: 'Fiche mise à jour.', employee: result.rows[0] });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
+  } finally {
+    client.release();
   }
 };
 

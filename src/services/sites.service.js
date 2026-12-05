@@ -79,6 +79,57 @@ const isMultiSiteEnabled = async (companyId) => Boolean((await db.query(
   'SELECT multi_site_enabled FROM company WHERE id = $1', [companyId]
 )).rows[0]?.multi_site_enabled);
 
+// Magasin principal et renforts d'un salarié (fiche salarié, invitation).
+// siteId : undefined = inchangé, null = magasin principal de l'entreprise.
+// backupSiteIds : undefined = inchangés, [] = aucun. Le magasin principal du
+// salarié est retiré des renforts. Vérifie d'abord que chaque magasin
+// appartient à l'entreprise, puis enregistre. Renvoie un message d'erreur
+// (rien n'est enregistré) ou null.
+const setUserSites = async ({ client = db, companyId, userId, siteId, backupSiteIds }) => {
+  if (siteId === undefined && backupSiteIds === undefined) return null;
+
+  let site = null;
+  if (siteId) {
+    site = await findSite(companyId, siteId, client);
+    if (!site) return 'Magasin introuvable.';
+  }
+  let backups = null;
+  if (backupSiteIds !== undefined) {
+    const ids = [...new Set(backupSiteIds)];
+    const found = ids.length === 0 ? [] : (await client.query(
+      'SELECT id FROM sites WHERE company_id = $1 AND id = ANY($2::uuid[])', [companyId, ids]
+    )).rows;
+    if (found.length !== ids.length) return 'Magasin de renfort introuvable.';
+    backups = ids;
+  }
+
+  if (siteId !== undefined) {
+    await client.query('UPDATE users SET site_id = $1 WHERE id = $2 AND company_id = $3',
+      [storedSiteId(site), userId, companyId]);
+  }
+  // Magasin principal effectif du salarié (NULL = principal de l'entreprise)
+  const home = (await client.query(
+    `SELECT COALESCE(u.site_id, (SELECT id FROM sites WHERE company_id = $2 AND is_main)) AS id
+     FROM users u WHERE u.id = $1`, [userId, companyId]
+  )).rows[0]?.id ?? null;
+
+  if (backups) {
+    await client.query('DELETE FROM user_sites WHERE user_id = $1', [userId]);
+    const keep = backups.filter((id) => id !== home);
+    if (keep.length) {
+      await client.query(
+        'INSERT INTO user_sites (user_id, site_id) SELECT $1, UNNEST($2::uuid[]) ON CONFLICT DO NOTHING',
+        [userId, keep]
+      );
+    }
+  } else if (home) {
+    // Nouveau magasin principal qui était un renfort : ce n'est plus un renfort
+    await client.query('DELETE FROM user_sites WHERE user_id = $1 AND site_id = $2', [userId, home]);
+  }
+  return null;
+};
+
 module.exports = {
   SITE_COLORS, MAX_SITES, ensureMainSite, listSites, mainSiteId, findSite, storedSiteId, isMultiSiteEnabled,
+  setUserSites,
 };

@@ -27,4 +27,12 @@ const siteFields = {
 const createSiteSchema = z.object(siteFields);
 const updateSiteSchema = z.object({ ...siteFields, name: siteFields.name.optional() });
 
-module.exports = { createSiteSchema, updateSiteSchema };
+// Magasin d'un salarié (fiche salarié, invitation). siteId : '' ou null =
+// magasin principal de l'entreprise ; absent = inchangé.
+const userSiteFields = {
+  siteId:        clearable(z.string().uuid('Magasin invalide.')),
+  backupSiteIds: z.array(z.string().uuid('Magasin invalide.'), { error: 'Magasins de renfort invalides.' })
+    .max(50, 'Trop de magasins.').optional(),
+};
+
+module.exports = { createSiteSchema, updateSiteSchema, userSiteFields };
