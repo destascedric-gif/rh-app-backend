@@ -7,16 +7,21 @@ const weekStart = () => z.string({ error: 'La semaine est obligatoire.' })
 
 const name = () => requiredString('Le nom').max(100, 'Le nom est trop long (100 caractères au plus).');
 
+// Magasin de l'onglet du planning (multi-magasins, 5 déc. 2026) ; absent = « Tous »
+const siteId = () => z.string().uuid('Magasin invalide.').nullable().optional();
+
 // Enregistrer la semaine affichée comme nouvelle semaine type
 const createWeekTemplateSchema = z.object({
   name:      name(),
   weekStart: weekStart(),
+  siteId:    siteId(),
 });
 
 // Renommer, et/ou remplacer le contenu par celui d'une autre semaine
 const updateWeekTemplateSchema = z.object({
   name:      name().optional(),
   weekStart: weekStart().optional(),
+  siteId:    siteId(),
 }).refine((d) => d.name || d.weekStart, { message: 'Rien à modifier.' });
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -34,6 +39,7 @@ const slotSchema = z.object({
     end_time:   z.string().regex(HHMM),
     label:      z.string().max(100).optional(),
   })).max(5).default([]),
+  siteId:    z.string().uuid().optional(),
 });
 
 // Remplir une semaine avec une semaine type, avec la semaine précédente,
@@ -44,6 +50,7 @@ const applyWeekTemplateSchema = z.object({
   templateId:   z.string().uuid('Semaine type invalide.').optional(),
   copyPrevious: z.boolean().optional(),
   slots:        z.array(slotSchema).max(700).optional(),
+  siteId:       siteId(),
 }).refine((d) => [d.templateId, d.copyPrevious, d.slots].filter(Boolean).length === 1, {
   message: 'Choisissez une semaine type ou la semaine précédente.',
 });
@@ -52,6 +59,7 @@ const applyWeekTemplateSchema = z.object({
 const clearWeekSchema = z.object({
   weekStart: weekStart(),
   userIds:   z.array(z.string().uuid()).min(1, 'Aucun salarié affiché.').max(200),
+  siteId:    siteId(),
 });
 
 module.exports = { createWeekTemplateSchema, updateWeekTemplateSchema, applyWeekTemplateSchema, clearWeekSchema };
