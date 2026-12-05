@@ -230,7 +230,8 @@ const getAllRequests = async (req, res) => {
              r.admin_note, r.created_at, r.reviewed_at,
              u.id AS employee_id,
              u.first_name || ' ' || u.last_name AS employee_name,
-             u.email AS employee_email, u.photo_url, u.job_title
+             u.email AS employee_email, u.photo_url, u.job_title,
+             COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS employee_site_id
       FROM leave_requests r
       JOIN users u ON u.id = r.user_id
       WHERE r.company_id = $1`;
@@ -383,9 +384,11 @@ const getAllBalances = async (req, res) => {
 
   try {
     const employees = await db.query(
-      `SELECT id, first_name, last_name, hire_date FROM users
-       WHERE company_id = $1 AND role = 'employee' AND is_active = TRUE
-       ORDER BY first_name, last_name`,
+      `SELECT u.id, u.first_name, u.last_name, u.hire_date,
+              COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS employee_site_id
+       FROM users u
+       WHERE u.company_id = $1 AND u.role = 'employee' AND u.is_active = TRUE
+       ORDER BY u.first_name, u.last_name`,
       [companyId]
     );
 
@@ -395,6 +398,7 @@ const getAllBalances = async (req, res) => {
       balances.push({
         employee_id:   emp.id,
         employee_name: `${emp.first_name} ${emp.last_name}`,
+        employee_site_id: emp.employee_site_id, // magasin (null sans magasins)
         has_hire_date: Boolean(emp.hire_date),
         balance_days,
         used_days,

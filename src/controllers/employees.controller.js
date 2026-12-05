@@ -18,7 +18,8 @@ const getPendingTimesheets = async (req, res) => {
     const result = await db.query(
       `SELECT t.id, t.date, t.clock_in, t.clock_out, t.break_minutes, t.total_hours, t.note,
               u.id AS employee_id, u.first_name || ' ' || u.last_name AS employee_name,
-              u.job_title, u.photo_url
+              u.job_title, u.photo_url,
+              COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS employee_site_id
        FROM timesheets t
        JOIN users u ON u.id = t.user_id
        WHERE t.company_id = $1 AND t.status = 'en_attente'
