@@ -79,6 +79,22 @@ const isMultiSiteEnabled = async (companyId) => Boolean((await db.query(
   'SELECT multi_site_enabled FROM company WHERE id = $1', [companyId]
 )).rows[0]?.multi_site_enabled);
 
+// Magasins vus côté salarié (étape 6 : Mon planning, planning de l'équipe,
+// agenda du téléphone). null si la fonction est coupée ou s'il n'y a qu'un
+// magasin : rien ne change alors pour le salarié. Sinon :
+//   byId.get(id)   → { id, name, color, address, is_main }
+//   effective(id)  → magasin réel d'un salarié ou d'un créneau (NULL = principal)
+const siteContext = async (companyId) => {
+  if (!(await isMultiSiteEnabled(companyId))) return null;
+  const sites = await listSites(companyId);
+  if (sites.length < 2) return null;
+  const mainId = sites.find((s) => s.is_main)?.id ?? null;
+  const byId = new Map(sites.map((s) => [s.id, {
+    id: s.id, name: s.name, color: s.color, address: s.address, is_main: s.is_main,
+  }]));
+  return { byId, mainId, effective: (siteId) => siteId ?? mainId };
+};
+
 // Magasin principal et renforts d'un salarié (fiche salarié, invitation).
 // siteId : undefined = inchangé, null = magasin principal de l'entreprise.
 // backupSiteIds : undefined = inchangés, [] = aucun. Le magasin principal du
@@ -145,5 +161,5 @@ const setUserSites = async ({ client = db, companyId, userId, siteId, backupSite
 
 module.exports = {
   SITE_COLORS, MAX_SITES, ensureMainSite, listSites, mainSiteId, findSite, storedSiteId, isMultiSiteEnabled,
-  setUserSites,
+  setUserSites, siteContext,
 };

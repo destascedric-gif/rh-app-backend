@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const { FRONTEND_URL } = require('../config/mailer');
 const { toLocalDateString } = require('../utils/date');
+const { siteContext } = require('./sites.service');
 
 // ─────────────────────────────────────────────
 // PLANNING DANS L'AGENDA DU TÉLÉPHONE (24 nov. 2026, demande de Cédric)
@@ -67,7 +68,7 @@ const VTIMEZONE = [
   'END:VTIMEZONE',
 ];
 
-const timedEvent = ({ uid, date, start, end, summary, description, stamp }) => {
+const timedEvent = ({ uid, date, start, end, summary, description, location, stamp }) => {
   const endDate = hhmm(end) <= hhmm(start) ? addDays(date, 1) : date; // créneau de nuit
   return [
     'BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${stamp}`,
@@ -75,6 +76,7 @@ const timedEvent = ({ uid, date, start, end, summary, description, stamp }) => {
     `DTEND;TZID=Europe/Paris:${ymd(endDate)}T${hms(end)}`,
     `SUMMARY:${esc(summary)}`,
     ...(description ? [`DESCRIPTION:${esc(description)}`] : []),
+    ...(location ? [`LOCATION:${esc(location)}`] : []),
     'TRANSP:OPAQUE', 'END:VEVENT',
   ];
 };
@@ -98,7 +100,7 @@ const leaveLabel = (s) => {
 const buildFeed = async (token) => {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,64}$/.test(token)) return null;
   const person = (await db.query(
-    `SELECT u.id, u.first_name, u.role, u.company_id, c.name AS company_name, c.manager_in_schedule
+    `SELECT u.id, u.first_name, u.role, u.company_id, u.site_id, c.name AS company_name, c.manager_in_schedule
      FROM users u JOIN company c ON c.id = u.company_id
      WHERE u.calendar_token = $1 AND u.is_active`,
     [token]
@@ -109,7 +111,7 @@ const buildFeed = async (token) => {
 
   const [shifts, breaks, templates, meetings] = await Promise.all([
     db.query(
-      `SELECT id, date, start_time, end_time, type, note FROM shifts
+      `SELECT id, date, start_time, end_time, type, note, site_id FROM shifts
        WHERE user_id = $1 AND type IN ('travail', 'conge', 'absence')
          AND date BETWEEN CURRENT_DATE - $2::int AND CURRENT_DATE + $3::int
        ORDER BY date`,
@@ -138,6 +140,12 @@ const buildFeed = async (token) => {
   const templateOf = (s) => templates.rows.find((t) => hhmm(t.start_time) === hhmm(s.start_time)
     && hhmm(t.end_time) === hhmm(s.end_time));
 
+  // Plusieurs magasins (étape 6) : chaque créneau porte l'adresse de son
+  // magasin (le téléphone en tire l'itinéraire) ; un jour dans un autre
+  // magasin que le sien le dit dans le titre. Un seul magasin : inchangé.
+  const sites = await siteContext(person.company_id);
+  const home = sites?.effective(person.site_id ?? null);
+
   const events = [];
   const leaves = [];
   for (const s of shifts.rows) {
@@ -145,10 +153,17 @@ const buildFeed = async (token) => {
     if (s.type === 'travail') {
       const tpl = templateOf(s);
       const pauses = (breaksOf[s.id] ?? []).map((b) => `${hhmm(b.start_time)}-${hhmm(b.end_time)}`);
+      const site = sites?.byId.get(sites.effective(s.site_id));
+      const away = site && site.id !== home;
       events.push(...timedEvent({
         uid: `travail-${s.id}@myorgaly.fr`, date, start: s.start_time, end: s.end_time, stamp,
-        summary: tpl ? `Travail (${tpl.name})` : 'Travail',
-        description: [pauses.length ? `Pause ${pauses.join(', ')}` : '', where].filter(Boolean).join('\n'),
+        summary: `Travail${away ? ` à ${site.name}` : ''}${tpl ? ` (${tpl.name})` : ''}`,
+        description: [
+          pauses.length ? `Pause ${pauses.join(', ')}` : '',
+          site ? `Magasin : ${site.name}` : '',
+          where,
+        ].filter(Boolean).join('\n'),
+        location: site?.address || null,
       }));
     } else {
       leaves.push({ date, label: leaveLabel(s) });

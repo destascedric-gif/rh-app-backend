@@ -3,7 +3,7 @@ const { toLocalDateString } = require('../utils/date');
 const { recomputeUsedLeave } = require('../services/leaveBalance.service');
 const { extraMinutesForDay } = require('../services/meetingHours.service');
 const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
-const { findSite, storedSiteId, listSites } = require('../services/sites.service');
+const { findSite, storedSiteId, listSites, siteContext } = require('../services/sites.service');
 const { visibleSql, userScope, canTouchShift, NOT_YOURS } = require('../services/siteScope.service');
 
 // ─────────────────────────────────────────────
@@ -154,6 +154,21 @@ const getMySchedule = async (req, res) => {
     );
 
     const enriched = await enrichShifts(result.rows);
+
+    // Plusieurs magasins (étape 6) : un jour de travail dans un autre magasin
+    // que le sien porte ce magasin (nom, couleur, adresse pour l'itinéraire).
+    // Avec un seul magasin, rien ne change.
+    const ctx = await siteContext(companyId);
+    if (ctx) {
+      const me = (await db.query('SELECT site_id FROM users WHERE id = $1', [userId])).rows[0];
+      const home = ctx.effective(me?.site_id ?? null);
+      for (const s of enriched) {
+        const site = ctx.byId.get(ctx.effective(s.site_id));
+        if ((s.type || 'travail') === 'travail' && site && site.id !== home) {
+          s.visit = { name: site.name, color: site.color, address: site.address };
+        }
+      }
+    }
     res.json(enriched);
   } catch (err) {
     console.error(err);
@@ -186,8 +201,8 @@ const getTeamSchedule = async (req, res) => {
       return res.status(403).json({ message: 'Le planning de l\'équipe n\'est pas partagé par votre gérant.' });
     }
 
-    const people = (await db.query(
-      `SELECT id, first_name, last_name,
+    let people = (await db.query(
+      `SELECT id, first_name, last_name, site_id,
               CASE WHEN role = 'admin' THEN COALESCE(NULLIF(job_title, ''), 'Gérant') ELSE job_title END AS job_title
        FROM users
        WHERE company_id = $1 AND is_active = TRUE
@@ -197,7 +212,7 @@ const getTeamSchedule = async (req, res) => {
     )).rows;
 
     const result = await db.query(
-      `SELECT s.id, s.user_id, s.company_id, s.date, s.start_time, s.end_time, s.type,
+      `SELECT s.id, s.user_id, s.company_id, s.date, s.start_time, s.end_time, s.type, s.site_id,
               u.first_name, u.last_name
        FROM shifts s
        JOIN users u ON u.id = s.user_id
@@ -205,7 +220,44 @@ const getTeamSchedule = async (req, res) => {
        ORDER BY s.date`,
       [companyId, start, end, people.map((p) => p.id)]
     );
-    const enriched = await enrichShifts(result.rows);
+    let enriched = await enrichShifts(result.rows);
+
+    // Plusieurs magasins (étape 6) : l'équipe de SON magasin, plus celle du
+    // magasin où il va en renfort sur la période affichée, plus les renforts
+    // qui viennent dans ces magasins. Pastille du magasin sur les créneaux
+    // faits ailleurs que dans le sien. Avec un seul magasin, rien ne change.
+    const ctx = await siteContext(companyId);
+    const marks = new Map(); // id du créneau → { name, color }
+    if (ctx) {
+      const me = (await db.query('SELECT site_id FROM users WHERE id = $1', [req.user.id])).rows[0];
+      const home = ctx.effective(me?.site_id ?? null);
+      const isWork = (s) => (s.type || 'travail') === 'travail';
+      const shown = new Set([home]);
+      for (const s of enriched) {
+        if (s.user_id === req.user.id && isWork(s)) shown.add(ctx.effective(s.site_id));
+      }
+      const keep = new Set(people
+        .filter((p) => p.id === req.user.id
+          || shown.has(ctx.effective(p.site_id))
+          || enriched.some((s) => s.user_id === p.id && isWork(s) && shown.has(ctx.effective(s.site_id))))
+        .map((p) => p.id));
+      const homeOf = (p) => ctx.effective(p.site_id);
+      people = people
+        .filter((p) => keep.has(p.id))
+        // Son magasin d'abord, l'ordre du gérant gardé ensuite
+        .sort((a, b) => Number(homeOf(a) !== home) - Number(homeOf(b) !== home))
+        .map((p) => {
+          const site = ctx.byId.get(homeOf(p));
+          return site && site.id !== home ? { ...p, fromSite: { name: site.name, color: site.color } } : p;
+        });
+      enriched = enriched.filter((s) => keep.has(s.user_id));
+      for (const s of enriched) {
+        const site = ctx.byId.get(ctx.effective(s.site_id));
+        if (isWork(s) && site && site.id !== home) marks.set(s.id, { name: site.name, color: site.color });
+      }
+    }
+    people = people.map(({ site_id: _siteId, ...p }) => p);
+
     const shifts = enriched.map((s) => ({
       id:         s.id,
       user_id:    s.user_id,
@@ -216,6 +268,7 @@ const getTeamSchedule = async (req, res) => {
       color:      s.color,
       first_name: s.first_name,
       last_name:  s.last_name,
+      ...(marks.has(s.id) ? { siteMark: marks.get(s.id) } : {}),
     }));
 
     res.json({ people, shifts });
