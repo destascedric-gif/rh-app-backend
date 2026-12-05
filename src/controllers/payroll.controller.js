@@ -3,6 +3,7 @@ const { computePayroll }  = require('../services/payroll.service');
 const { generatePayslipPDF } = require('../services/pdf.service');
 const { toLocalDateString } = require('../utils/date');
 const { getMeetingExtraMinutesByDay } = require('../services/meetingHours.service');
+const { siteContext } = require('../services/sites.service');
 
 const MONTHS = ['Janvier','Février','Mars','Avril','Mai','Juin',
                  'Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
@@ -147,6 +148,27 @@ const getAllPayslips = async (req, res) => {
 // GÉNÉRATION AUTOMATIQUE D'UN BULLETIN
 // ─────────────────────────────────────────────
 
+// Plusieurs magasins (étape 7) : magasin du salarié (nom, adresse, SIRET),
+// copié dans le bulletin à la génération. null avec un seul magasin ou la
+// fonction coupée : le bulletin reste celui de l'entreprise.
+const establishmentOf = async (companyId, siteId) => {
+  const ctx = await siteContext(companyId);
+  if (!ctx) return null;
+  const site = ctx.byId.get(ctx.effective(siteId ?? null));
+  return site ? { name: site.name, address: site.address || null, siret: site.siret || null } : null;
+};
+
+// En-tête du bulletin : l'entreprise (raison sociale), avec l'établissement,
+// son adresse et son SIRET s'ils sont renseignés (sinon ceux de l'entreprise)
+const withEstablishment = (company, est) => (est ? {
+  ...company,
+  establishment: est.name,
+  siret:       est.siret || company.siret,
+  address:     est.address || company.address,
+  postal_code: est.address ? null : company.postal_code,
+  city:        est.address ? null : company.city,
+} : company);
+
 // POST /api/payroll/generate
 // Body: { userId, month, year }
 const generatePayslip = async (req, res) => {
@@ -224,20 +246,22 @@ const generatePayslip = async (req, res) => {
       net_amount:   cotisations.netSalary,
     };
 
+    const establishment = await establishmentOf(companyId, employee.site_id);
     const insertResult = await db.query(
       `INSERT INTO payslips (user_id, company_id, period_month, period_year, gross_amount, net_amount,
-                             cotisations_snapshot, idcc, collective_agreement)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                             cotisations_snapshot, idcc, collective_agreement, establishment)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING id`,
       [userId, companyId, payslip.period_month, payslip.period_year,
        payslip.gross_amount, payslip.net_amount, JSON.stringify(cotisations),
-       employee.company_idcc, employee.company_collective_agreement]
+       employee.company_idcc, employee.company_collective_agreement,
+       establishment ? JSON.stringify(establishment) : null]
     );
 
     payslip.id = insertResult.rows[0].id;
 
     // Génère le PDF
-    const company = {
+    const company = withEstablishment({
       name:        employee.company_name,
       siret:       employee.siret,
       address:     employee.address,
@@ -245,7 +269,7 @@ const generatePayslip = async (req, res) => {
       postal_code: employee.postal_code,
       idcc:        employee.company_idcc,
       collective_agreement: employee.company_collective_agreement,
-    };
+    }, establishment);
 
     const pdfBuffer = await generatePayslipPDF({
       company,
@@ -317,12 +341,12 @@ const downloadPayslip = async (req, res) => {
     });
 
     const pdfBuffer = await generatePayslipPDF({
-      company:  {
+      company:  withEstablishment({
         name: row.company_name, siret: row.siret, address: row.address, city: row.city, postal_code: row.postal_code,
         // Convention figée à la génération ; bulletins plus anciens : réglage actuel
         idcc: row.idcc ?? row.company_idcc,
         collective_agreement: row.idcc ? row.collective_agreement : row.company_collective_agreement,
-      },
+      }, row.establishment),
       employee: row,
       payslip:  { period_month: row.period_month, period_year: row.period_year, gross_amount: row.gross_amount, net_amount: row.net_amount },
       cotisations,
@@ -396,16 +420,23 @@ const generateAllPayslips = async (req, res) => {
       }
 
       try {
-        const empData       = await db.query('SELECT * FROM users WHERE id = $1', [emp.id]);
+        const empData       = await db.query(
+          `SELECT u.*, c.idcc AS company_idcc, c.collective_agreement AS company_collective_agreement
+           FROM users u JOIN company c ON c.id = u.company_id WHERE u.id = $1`, [emp.id]);
         const employee       = empData.rows[0];
         const payrollInputs  = await buildPayrollInputs(employee, companyId, month, year);
         const cotisations    = computePayroll(payrollInputs);
+        const establishment  = await establishmentOf(companyId, employee.site_id);
 
+        // Convention et magasin figés à la génération, comme un bulletin seul
         await db.query(
-          `INSERT INTO payslips (user_id, company_id, period_month, period_year, gross_amount, net_amount, cotisations_snapshot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          `INSERT INTO payslips (user_id, company_id, period_month, period_year, gross_amount, net_amount,
+                                 cotisations_snapshot, idcc, collective_agreement, establishment)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [emp.id, companyId, month, year,
-           cotisations.adjustedGross, cotisations.netSalary, JSON.stringify(cotisations)]
+           cotisations.adjustedGross, cotisations.netSalary, JSON.stringify(cotisations),
+           employee.company_idcc, employee.company_collective_agreement,
+           establishment ? JSON.stringify(establishment) : null]
         );
         results.success.push(emp.id);
       } catch (e) {

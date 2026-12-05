@@ -82,7 +82,7 @@ const isMultiSiteEnabled = async (companyId) => Boolean((await db.query(
 // Magasins vus côté salarié (étape 6 : Mon planning, planning de l'équipe,
 // agenda du téléphone). null si la fonction est coupée ou s'il n'y a qu'un
 // magasin : rien ne change alors pour le salarié. Sinon :
-//   byId.get(id)   → { id, name, color, address, is_main }
+//   byId.get(id)   → { id, name, color, address, siret, is_main }
 //   effective(id)  → magasin réel d'un salarié ou d'un créneau (NULL = principal)
 const siteContext = async (companyId) => {
   if (!(await isMultiSiteEnabled(companyId))) return null;
@@ -90,7 +90,7 @@ const siteContext = async (companyId) => {
   if (sites.length < 2) return null;
   const mainId = sites.find((s) => s.is_main)?.id ?? null;
   const byId = new Map(sites.map((s) => [s.id, {
-    id: s.id, name: s.name, color: s.color, address: s.address, is_main: s.is_main,
+    id: s.id, name: s.name, color: s.color, address: s.address, siret: s.siret, is_main: s.is_main,
   }]));
   return { byId, mainId, effective: (siteId) => siteId ?? mainId };
 };

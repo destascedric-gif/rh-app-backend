@@ -57,7 +57,8 @@ const generatePayslipPDF = ({
        .text(company.name, 55, 58, { width: W - 20 });
 
     doc.font('Helvetica').fontSize(9).fillColor('#cce0f5')
-       .text(`SIRET : ${company.siret ?? '—'}`, 55, 80)
+       // Plusieurs magasins : établissement (magasin) du salarié
+       .text(`${company.establishment ? `Établissement : ${company.establishment} — ` : ''}SIRET : ${company.siret ?? '—'}`, 55, 80, { width: 290, lineBreak: false, ellipsis: true })
        .text(`${company.address ?? ''} ${company.postal_code ?? ''} ${company.city ?? ''}`, 55, 92)
        .text(`Convention collective : ${agreementLabel(company)}`, 55, 104, { width: 290, lineBreak: false, ellipsis: true });
 

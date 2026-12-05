@@ -61,6 +61,12 @@ ALTER TABLE shifts
   ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(id);
 CREATE INDEX IF NOT EXISTS idx_shifts_site ON shifts(site_id) WHERE site_id IS NOT NULL;
 
+-- Bulletin de paie : magasin du salarié au moment de la génération
+-- { name, address, siret }, imprimé en en-tête (un bulletin ne change pas
+-- si le magasin change ensuite). NULL avec un seul magasin.
+ALTER TABLE payslips
+  ADD COLUMN IF NOT EXISTS establishment JSONB;
+
 -- Règles de présence et semaines types : propres à un magasin
 ALTER TABLE presence_rules
   ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES sites(id) ON DELETE CASCADE;
