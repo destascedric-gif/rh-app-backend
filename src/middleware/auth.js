@@ -27,14 +27,23 @@ const authMiddleware = async (req, res, next) => {
     return res.status(401).json({ message: 'Token expiré ou invalide.' });
   }
 
+  let managedSiteId = null;
   if (decoded.role !== 'owner') {
     try {
       // stale : connexion ouverte avant le dernier changement de mot de passe
       // (les autres appareils sont déconnectés quand on change son mot de passe)
+      // managed_site_id (multi-magasins, 5 déc. 2026) : magasin dont ce
+      // salarié est le responsable, si la fonction est activée pour
+      // l'entreprise (droits limités à ce magasin, voir isAdminOrManager)
       const row = (await db.query(
-        `SELECT is_active,
-                (password_changed_at IS NOT NULL AND password_changed_at > to_timestamp($2)) AS stale
-         FROM users WHERE id = $1`,
+        `SELECT u.is_active,
+                (u.password_changed_at IS NOT NULL AND u.password_changed_at > to_timestamp($2)) AS stale,
+                CASE WHEN u.role = 'employee' THEN (
+                  SELECT s.id FROM sites s JOIN company c ON c.id = s.company_id
+                  WHERE s.manager_id = u.id AND s.company_id = u.company_id AND c.multi_site_enabled
+                  ORDER BY s.is_main DESC, s.position LIMIT 1
+                ) END AS managed_site_id
+         FROM users u WHERE u.id = $1`,
         [decoded.id, decoded.iat || 0]
       )).rows[0];
       if (!row || !row.is_active) {
@@ -43,6 +52,7 @@ const authMiddleware = async (req, res, next) => {
       if (row.stale) {
         return res.status(401).json({ message: 'Votre mot de passe a été changé : reconnectez-vous.' });
       }
+      managedSiteId = row.managed_site_id ?? null;
       // Dernière activité de l'entreprise (suppression des comptes inactifs
       // depuis 2 ans, 4 déc. 2026) : sans attendre, au plus une fois par heure
       touchCompany(decoded.companyId);
@@ -53,6 +63,7 @@ const authMiddleware = async (req, res, next) => {
   }
 
   req.user = decoded; // { id, email, role, companyId }
+  if (decoded.role !== 'owner') req.user.managedSiteId = managedSiteId;
   next();
 };
 

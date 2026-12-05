@@ -27,7 +27,14 @@ const getSettings = async (req, res) => {
       [req.user.id, companyId]
     )).rows[0];
 
-    res.json({ ...result.rows[0], manager_job_title: me?.job_title ?? '' });
+    // Responsable d'un magasin (5 déc. 2026) : son magasin, pour son menu et
+    // ses écrans (null sinon)
+    const managed = req.user.managedSiteId ? (await db.query(
+      `SELECT s.id, s.name, s.color, s.is_main, COALESCE(s.open_days, c.open_days) AS open_days
+       FROM sites s JOIN company c ON c.id = s.company_id WHERE s.id = $1`, [req.user.managedSiteId]
+    )).rows[0] ?? null : null;
+
+    res.json({ ...result.rows[0], manager_job_title: me?.job_title ?? '', managed_site: managed });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });

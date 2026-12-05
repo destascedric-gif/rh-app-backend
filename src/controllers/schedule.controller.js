@@ -4,6 +4,7 @@ const { recomputeUsedLeave } = require('../services/leaveBalance.service');
 const { extraMinutesForDay } = require('../services/meetingHours.service');
 const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
 const { findSite, storedSiteId, listSites } = require('../services/sites.service');
+const { visibleSql, userScope, canTouchShift, NOT_YOURS } = require('../services/siteScope.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -106,9 +107,16 @@ const getAdminSchedule = async (req, res) => {
 
     const params = [companyId, start, end];
 
+    // Responsable d'un magasin : les personnes de son planning seulement
+    // (avec leurs jours dans les autres magasins, affichés « À … »)
+    if (req.scopeSiteId) {
+      params.push(req.scopeSiteId);
+      query += ` AND ${visibleSql('u', `$${params.length}`)}`;
+    }
+
     if (userId) {
-      query += ` AND s.user_id = $4`;
       params.push(userId);
+      query += ` AND s.user_id = $${params.length}`;
     }
 
     query += ' ORDER BY s.date, u.last_name, u.first_name';
@@ -237,14 +245,34 @@ const createShift = async (req, res) => {
   }
   const emp = empCheck.rows[0];
 
+  // Responsable : seulement dans son magasin, pour les personnes de son
+  // planning ; repos, congé ou absence seulement pour ses salariés ; jamais
+  // à la place d'un jour posé ailleurs (repos, congé… d'un renfort)
+  if (req.scopeSiteId) {
+    const scope = await userScope(companyId, req.scopeSiteId, userId);
+    if (!scope?.visible || (siteId && siteId !== req.scopeSiteId) || (type !== 'travail' && !scope.home)) {
+      return res.status(403).json({ message: NOT_YOURS });
+    }
+    if (!scope.home) {
+      const existing = (await db.query(
+        "SELECT COALESCE(type, 'travail') AS type FROM shifts WHERE user_id = $1 AND date = $2", [userId, date]
+      )).rows[0];
+      if (existing && existing.type !== 'travail') {
+        return res.status(409).json({ message: `${emp.first_name} n'est pas disponible ce jour-là (${existing.type === 'repos' ? 'repos' : 'congé ou absence'}).` });
+      }
+    }
+    req.body.siteId = req.scopeSiteId;
+  }
+
   // Magasin du créneau (multi-magasins, 5 déc. 2026). Choisi (onglet d'un
   // magasin) : vérifié ; sinon le magasin principal du salarié. NULL = magasin
   // principal de l'entreprise. Un seul créneau par jour et par personne : on
   // ne remplace pas en silence un créneau de travail posé dans un autre magasin.
-  const chosen = Boolean(siteId);
+  const wantedSite = req.scopeSiteId ?? siteId;
+  const chosen = Boolean(wantedSite);
   let site = emp.site_id;
   if (chosen) {
-    const found = await findSite(companyId, siteId);
+    const found = await findSite(companyId, wantedSite);
     if (!found) return res.status(404).json({ message: 'Magasin introuvable.' });
     site = storedSiteId(found);
     const other = (await db.query(
@@ -316,6 +344,15 @@ const updateShift = async (req, res) => {
   const { id }        = req.params;
   const { startTime, endTime, note, breaks = [], type = 'travail' } = req.body;
 
+  // Responsable : un créneau de son magasin (ou un repos/congé de ses
+  // salariés) ; un renfort reste « au travail »
+  if (req.scopeSiteId) {
+    const ok = await canTouchShift(companyId, req.scopeSiteId, id);
+    const owner = ok && (await db.query('SELECT user_id FROM shifts WHERE id = $1', [id])).rows[0];
+    const scope = owner && await userScope(companyId, req.scopeSiteId, owner.user_id);
+    if (!ok || (type !== 'travail' && !scope?.home)) return res.status(403).json({ message: NOT_YOURS });
+  }
+
   const client = await db.connect();
   try {
     await client.query('BEGIN');
@@ -365,6 +402,10 @@ const updateShift = async (req, res) => {
 const deleteShift = async (req, res) => {
   const { companyId } = req.user;
   const { id }        = req.params;
+
+  if (req.scopeSiteId && !(await canTouchShift(companyId, req.scopeSiteId, id))) {
+    return res.status(403).json({ message: NOT_YOURS });
+  }
 
   try {
     const result = await db.query(
@@ -421,7 +462,8 @@ const getSchedulePdf = async (req, res) => {
     return res.status(400).json({ message: 'Mise en page ou période invalide.' });
   }
   const wanted = String(req.query.userIds ?? '').split(',').filter((id) => UUID_RE.test(id));
-  const siteParam = req.query.siteId ? String(req.query.siteId) : null;
+  // Responsable : toujours le PDF de son magasin
+  const siteParam = req.scopeSiteId ?? (req.query.siteId ? String(req.query.siteId) : null);
   if (siteParam && !UUID_RE.test(siteParam)) {
     return res.status(400).json({ message: 'Magasin invalide.' });
   }
@@ -439,7 +481,7 @@ const getSchedulePdf = async (req, res) => {
   // pastille du magasin sur chaque créneau
   const sites = company.multi_site_enabled ? await listSites(companyId) : [];
   const multi = sites.length > 1;
-  const site = siteParam ? (multi ? sites.find((x) => x.id === siteParam) : null) : null;
+  const site = siteParam ? sites.find((x) => x.id === siteParam) ?? null : null;
   if (siteParam && !site) return res.status(404).json({ message: 'Magasin introuvable.' });
   const mainId = sites.find((x) => x.is_main)?.id ?? null;
   const siteById = new Map(sites.map((x) => [x.id, x]));

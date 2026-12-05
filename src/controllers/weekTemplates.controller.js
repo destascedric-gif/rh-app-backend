@@ -1,6 +1,15 @@
 const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { findSite } = require('../services/sites.service');
+const { visibleSql, NOT_YOURS } = require('../services/siteScope.service');
+
+// Responsable d'un magasin (5 déc. 2026) : toujours son magasin, quel que
+// soit l'onglet demandé ; il ne modifie que les semaines types de son magasin
+const scopedSite = (req) => req.scopeSiteId ?? req.body.siteId;
+const ownTemplate = async (req, id) => !req.scopeSiteId || (await db.query(
+  'SELECT 1 FROM week_templates WHERE id = $1 AND company_id = $2 AND site_id = $3',
+  [id, req.user.companyId, req.scopeSiteId]
+)).rows.length > 0;
 
 // ─────────────────────────────────────────────
 // SEMAINES TYPES (11 nov. 2026)
@@ -44,6 +53,7 @@ const siteContext = async (companyId, client = db) => {
     // Magasin effectif d'une case : le sien s'il existe encore, sinon celui du salarié
     slotSite: (slot) => (slot.siteId && ids.has(slot.siteId) ? slot.siteId : homes.get(slot.userId) ?? main),
     shiftSite: (siteId) => siteId ?? main,
+    homeOf: (userId) => homes.get(userId) ?? main,
   };
 };
 
@@ -102,8 +112,10 @@ const getWeekTemplates = async (req, res) => {
   const { companyId } = req.user;
   try {
     const result = await db.query(
-      `SELECT ${COLUMNS} FROM week_templates WHERE company_id = $1 ORDER BY name`,
-      [companyId]
+      `SELECT ${COLUMNS} FROM week_templates
+       WHERE company_id = $1 AND ($2::uuid IS NULL OR site_id IS NULL OR site_id = $2::uuid)
+       ORDER BY name`,
+      [companyId, req.scopeSiteId ?? null] // responsable : les siennes et celles de « Tous »
     );
     res.json(result.rows);
   } catch (err) {
@@ -115,7 +127,8 @@ const getWeekTemplates = async (req, res) => {
 // POST /api/week-templates — enregistre la semaine qui commence à weekStart
 const createWeekTemplate = async (req, res) => {
   const { companyId } = req.user;
-  const { name, weekStart, siteId } = req.body;
+  const { name, weekStart } = req.body;
+  const siteId = scopedSite(req);
   if (!isMonday(weekStart)) return res.status(400).json({ message: 'La semaine doit commencer un lundi.' });
 
   try {
@@ -141,10 +154,12 @@ const createWeekTemplate = async (req, res) => {
 const updateWeekTemplate = async (req, res) => {
   const { companyId } = req.user;
   const { id } = req.params;
-  const { name, weekStart, siteId } = req.body;
+  const { name, weekStart } = req.body;
+  const siteId = scopedSite(req);
   if (weekStart && !isMonday(weekStart)) return res.status(400).json({ message: 'La semaine doit commencer un lundi.' });
 
   try {
+    if (!(await ownTemplate(req, id))) return res.status(403).json({ message: NOT_YOURS });
     const { site, error } = await chosenSite(companyId, siteId);
     if (error) return res.status(404).json({ message: error });
     let slots = null;
@@ -174,6 +189,7 @@ const deleteWeekTemplate = async (req, res) => {
   const { companyId } = req.user;
   const { id } = req.params;
   try {
+    if (!(await ownTemplate(req, id))) return res.status(403).json({ message: NOT_YOURS });
     const result = await db.query(
       'DELETE FROM week_templates WHERE id = $1 AND company_id = $2 RETURNING id',
       [id, companyId]
@@ -192,7 +208,8 @@ const deleteWeekTemplate = async (req, res) => {
 // Réponse : { added, replaced, kept, protected, ignored, elsewhere }
 const applyWeekTemplate = async (req, res) => {
   const { companyId, id: adminId } = req.user;
-  const { weekStart, mode, templateId, copyPrevious, slots: givenSlots, siteId } = req.body;
+  const { weekStart, mode, templateId, copyPrevious, slots: givenSlots } = req.body;
+  const siteId = scopedSite(req);
   if (!isMonday(weekStart)) return res.status(400).json({ message: 'La semaine doit commencer un lundi.' });
 
   let slots;
@@ -224,9 +241,11 @@ const applyWeekTemplate = async (req, res) => {
 
   const client = await db.connect();
   try {
+    // Responsable : seulement les personnes de son planning
     const active = new Set((await client.query(
-      'SELECT id FROM users WHERE company_id = $1 AND is_active = TRUE',
-      [companyId]
+      `SELECT u.id FROM users u WHERE u.company_id = $1 AND u.is_active = TRUE
+         AND ($2::uuid IS NULL OR ${visibleSql('u', '$2::uuid')})`,
+      [companyId, req.scopeSiteId ?? null]
     )).rows.map((r) => r.id));
 
     const existing = new Map((await client.query(
@@ -249,6 +268,11 @@ const applyWeekTemplate = async (req, res) => {
       if (current && PROTECTED_TYPES.includes(current.type)) { counts.protected += 1; continue; }
       // Déjà au travail dans un autre magasin ce jour-là : on n'y touche pas
       if (current && current.type === 'travail' && ctx.shiftSite(current.site_id) !== slotSite) {
+        counts.elsewhere += 1;
+        continue;
+      }
+      // Responsable : le repos d'un renfort (posé par son magasin) reste
+      if (req.scopeSiteId && current && current.type !== 'travail' && ctx.homeOf(slot.userId) !== req.scopeSiteId) {
         counts.elsewhere += 1;
         continue;
       }
@@ -293,7 +317,8 @@ const applyWeekTemplate = async (req, res) => {
 // au format des semaines types, pour pouvoir l'annuler.
 const clearWeek = async (req, res) => {
   const { companyId } = req.user;
-  const { weekStart, userIds, siteId } = req.body;
+  const { weekStart, userIds } = req.body;
+  const siteId = scopedSite(req);
   if (!isMonday(weekStart)) return res.status(400).json({ message: 'La semaine doit commencer un lundi.' });
   const { site, error } = await chosenSite(companyId, siteId);
   if (error) return res.status(404).json({ message: error });

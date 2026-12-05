@@ -2,6 +2,7 @@ const express  = require('express');
 const router   = express.Router();
 const auth     = require('../middleware/auth');
 const isAdmin  = require('../middleware/isAdmin');
+const isAdminOrManager = require('../middleware/isAdminOrManager');
 const validate = require('../middleware/validate');
 const requirePayroll = require('../middleware/requirePayroll');
 const {
@@ -26,10 +27,10 @@ router.put   ('/me/timesheets/:timesheetId',   validate(updateTimesheetSchema), 
 router.delete('/me/timesheets/:timesheetId',   ctrl.deleteMyTimesheet);
 
 // Pointages en attente de validation, toute l'entreprise (tableau de bord)
-router.get   ('/timesheets/pending', isAdmin, ctrl.getPendingTimesheets);
+router.get   ('/timesheets/pending', isAdminOrManager, ctrl.getPendingTimesheets);
 
 // ── Liste & fiche ──────────────────────────────────────
-router.get   ('/',    isAdmin, ctrl.getEmployees);        // Liste tous les employés
+router.get   ('/',    isAdminOrManager, ctrl.getEmployees);        // Liste tous les employés
 // Déclarée avant "/:id" pour ne pas être capturée par ce paramètre.
 router.put   ('/order', isAdmin, validate(reorderEmployeesSchema), ctrl.reorderEmployees); // Ordre dans le planning
 router.get   ('/:id', isAdmin, ctrl.getEmployee);         // Fiche détaillée
@@ -45,7 +46,7 @@ router.get   ('/:id/timesheets', isAdmin, ctrl.getTimesheets); // Pointage
 router.post  ('/:id/timesheets', isAdmin, validate(timesheetSchema), ctrl.addTimesheet);  // Ajouter une entrée
 router.put   ('/:id/timesheets/:timesheetId', isAdmin, validate(updateTimesheetSchema), ctrl.updateTimesheet); // Modifier une entrée
 router.delete('/:id/timesheets/:timesheetId', isAdmin, ctrl.deleteTimesheet); // Supprimer une entrée
-router.patch ('/:id/timesheets/:timesheetId/status', isAdmin, validate(reviewTimesheetSchema), ctrl.reviewTimesheet); // Valider/refuser
+router.patch ('/:id/timesheets/:timesheetId/status', isAdminOrManager, validate(reviewTimesheetSchema), ctrl.reviewTimesheet); // Valider/refuser
 router.get   ('/:id/monthly-summary', isAdmin, ctrl.getMonthlySummary); // Récap mensuel
 
 module.exports = router;

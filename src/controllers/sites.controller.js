@@ -43,7 +43,15 @@ const managerProblem = async (companyId, managerId, siteId = null) => {
 };
 
 // GET /api/sites — { enabled, colors, sites }
+// Responsable d'un magasin : noms, couleurs et jours d'ouverture seulement
+// (pour son planning : « À Combs », pastilles), sans SIRET ni effectifs
 const getSites = async (req, res) => {
+  if (req.scopeSiteId) {
+    const sites = (await listSites(req.user.companyId)).map((x) => ({
+      id: x.id, name: x.name, color: x.color, is_main: x.is_main, open_days: x.open_days, address: x.address,
+    }));
+    return res.json({ enabled: true, colors: SITE_COLORS, sites });
+  }
   await sendSites(res, req.user.companyId);
 };
 

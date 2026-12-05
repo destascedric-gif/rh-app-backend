@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { syncSubscriptionQuantity } = require('../services/billing.service');
 const { setUserSites } = require('../services/sites.service');
+const { homeSql, visibleSql, NOT_YOURS } = require('../services/siteScope.service');
 
 // Multi-magasins (5 déc. 2026) : magasin principal du salarié (celui de
 // l'entreprise si site_id est vide) et magasins où il peut venir en renfort
@@ -23,8 +24,9 @@ const getPendingTimesheets = async (req, res) => {
        FROM timesheets t
        JOIN users u ON u.id = t.user_id
        WHERE t.company_id = $1 AND t.status = 'en_attente'
+         AND ($2::uuid IS NULL OR (${homeSql('u')} = $2::uuid AND u.id <> $3))
        ORDER BY t.date DESC`,
-      [companyId]
+      [companyId, req.scopeSiteId ?? null, req.user.id] // responsable : ses salariés, pas lui
     );
     res.json(result.rows);
   } catch (err) {
@@ -45,6 +47,31 @@ const getPendingTimesheets = async (req, res) => {
 const getEmployees = async (req, res) => {
   const { companyId } = req.user;
   const forPlanning = req.query.planning === '1';
+
+  // Responsable d'un magasin (5 déc. 2026) : les personnes de son planning,
+  // sans salaire, ni coordonnées, ni date d'embauche
+  if (req.scopeSiteId) {
+    try {
+      const result = await db.query(
+        `SELECT
+           u.id, u.first_name, u.last_name, u.role,
+           CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title,
+           u.contract_type, u.work_time, u.weekly_hours, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS}
+         FROM users u
+         JOIN company c ON c.id = u.company_id
+         WHERE u.company_id = $1
+           AND (u.role = 'employee' OR ($2 AND u.role = 'admin' AND c.manager_in_schedule))
+           AND ${visibleSql('u', '$3')}
+         ORDER BY CASE WHEN $2 THEN u.schedule_order END NULLS LAST,
+                  (u.role = 'admin') DESC, u.last_name, u.first_name`,
+        [companyId, forPlanning, req.scopeSiteId]
+      );
+      return res.json(result.rows);
+    } catch (err) {
+      console.error(err);
+      return res.status(500).json({ message: 'Erreur serveur.' });
+    }
+  }
 
   try {
     const result = await db.query(
@@ -466,6 +493,15 @@ const reviewTimesheet = async (req, res) => {
   const { companyId } = req.user;
   const { id, timesheetId } = req.params;
   const { status } = req.body;
+
+  // Responsable : seulement les pointages de ses salariés
+  if (req.scopeSiteId) {
+    const home = (await db.query(
+      `SELECT 1 FROM users u WHERE u.id = $1 AND u.company_id = $2 AND ${homeSql('u')} = $3 AND u.id <> $4`,
+      [id, companyId, req.scopeSiteId, req.user.id]
+    )).rows.length > 0;
+    if (!home) return res.status(403).json({ message: NOT_YOURS });
+  }
 
   try {
     const result = await db.query(

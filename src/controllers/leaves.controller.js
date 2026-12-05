@@ -3,6 +3,12 @@ const { countWorkingDays } = require('../services/leaves.service');
 const { getOrComputeCPBalance, recomputeUsedLeave, getHolidayOptions, yearsBetween } = require('../services/leaveBalance.service');
 const { sendLeaveApproved, sendLeaveRefused, sendLeaveRequestToAdmin } = require('../services/mail.service');
 const { toLocalDateString } = require('../utils/date');
+const { homeSql, NOT_YOURS } = require('../services/siteScope.service');
+
+// Responsable d'un magasin (5 déc. 2026) : les demandes et soldes de ses
+// salariés, jamais les siens (c'est le gérant qui valide ses congés)
+const inScope = (req, userId, homeSiteId) => !req.scopeSiteId
+  || (homeSiteId === req.scopeSiteId && userId !== req.user.id);
 
 const LEAVE_TYPES = [
   'Congés payés',
@@ -231,7 +237,7 @@ const getAllRequests = async (req, res) => {
              u.id AS employee_id,
              u.first_name || ' ' || u.last_name AS employee_name,
              u.email AS employee_email, u.photo_url, u.job_title,
-             COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS employee_site_id
+             ${homeSql('u')} AS employee_site_id
       FROM leave_requests r
       JOIN users u ON u.id = r.user_id
       WHERE r.company_id = $1`;
@@ -246,7 +252,7 @@ const getAllRequests = async (req, res) => {
     query += ' ORDER BY r.created_at DESC';
 
     const result = await db.query(query, params);
-    res.json(result.rows);
+    res.json(result.rows.filter((r) => inScope(req, r.employee_id, r.employee_site_id)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -262,7 +268,8 @@ const reviewRequest = async (req, res) => {
   try {
     // Récupère la demande
     const reqResult = await db.query(
-      `SELECT r.*, u.first_name, u.last_name, u.email, u.id AS employee_id
+      `SELECT r.*, u.first_name, u.last_name, u.email, u.id AS employee_id,
+              ${homeSql('u')} AS employee_site_id
        FROM leave_requests r
        JOIN users u ON u.id = r.user_id
        WHERE r.id = $1 AND r.company_id = $2`,
@@ -272,6 +279,9 @@ const reviewRequest = async (req, res) => {
     const request = reqResult.rows[0];
     if (!request) {
       return res.status(404).json({ message: 'Demande introuvable.' });
+    }
+    if (!inScope(req, request.employee_id, request.employee_site_id)) {
+      return res.status(403).json({ message: NOT_YOURS });
     }
 
     if (request.status !== 'en_attente') {
@@ -385,7 +395,7 @@ const getAllBalances = async (req, res) => {
   try {
     const employees = await db.query(
       `SELECT u.id, u.first_name, u.last_name, u.hire_date,
-              COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS employee_site_id
+              ${homeSql('u')} AS employee_site_id
        FROM users u
        WHERE u.company_id = $1 AND u.role = 'employee' AND u.is_active = TRUE
        ORDER BY u.first_name, u.last_name`,
@@ -393,7 +403,7 @@ const getAllBalances = async (req, res) => {
     );
 
     const balances = [];
-    for (const emp of employees.rows) {
+    for (const emp of employees.rows.filter((e) => inScope(req, e.id, e.employee_site_id))) {
       const { balance_days, used_days } = await getOrComputeCPBalance(emp.id, companyId, year);
       balances.push({
         employee_id:   emp.id,
@@ -418,6 +428,13 @@ const getEmployeeBalance = async (req, res) => {
   const year = new Date().getFullYear();
 
   try {
+    if (req.scopeSiteId) {
+      const emp = (await db.query(
+        `SELECT u.id, ${homeSql('u')} AS site_id FROM users u WHERE u.id = $1 AND u.company_id = $2`,
+        [userId, companyId]
+      )).rows[0];
+      if (!emp || !inScope(req, emp.id, emp.site_id)) return res.status(403).json({ message: NOT_YOURS });
+    }
     const result = await db.query(
       `SELECT leave_type, balance_days, used_days
        FROM leave_balances
