@@ -54,6 +54,10 @@ const checkPlanning = ({ facts, proposal = [] }) => {
     if (seen.has(key)) { add('bloquant', 'doublon', `${name(s.userId)} : deux cases le ${frenchDate(s.date)}.`, where); continue; }
     seen.add(key);
     const current = final.get(key);
+    if (current?.elsewhere) {
+      add('bloquant', 'autre_magasin', `${name(s.userId)} travaille à ${current.elsewhere.name} le ${frenchDate(s.date)} : on n'y touche pas.`, where);
+      continue;
+    }
     if (current && PROTECTED_TYPES.includes(current.type)) {
       add('bloquant', 'conge_touche', `${name(s.userId)} est en ${current.type === 'conge' ? 'congé' : 'absence'} le ${frenchDate(s.date)} : on n'y touche pas.`, where);
       continue;
@@ -74,7 +78,7 @@ const checkPlanning = ({ facts, proposal = [] }) => {
   // ── 2. Règles de la journée ──
   const dayInfo = new Map(facts.days.map((d) => [d.date, d]));
   for (const s of planning) {
-    if (s.type !== 'travail') continue;
+    if (s.type !== 'travail' || s.elsewhere) continue; // un autre magasin : pas ce planning
     const where = { userId: s.userId, date: s.date };
     const info = dayInfo.get(s.date);
     if (info && !info.open) add('avertissement', 'jour_ferme', `${name(s.userId)} travaille le ${frenchDate(s.date)}, un jour fermé.`, where);
@@ -141,7 +145,7 @@ const checkPlanning = ({ facts, proposal = [] }) => {
   for (const d of facts.days) {
     if (!d.inMonth || !d.open || d.holiday) continue;
     const usual = staffing[d.weekday];
-    const workers = planning.filter((s) => s.date === d.date && s.type === 'travail');
+    const workers = planning.filter((s) => s.date === d.date && s.type === 'travail' && !s.elsewhere);
 
     for (const rule of facts.presenceRules || []) {
       // Une personne de l'un des postes de la règle suffit

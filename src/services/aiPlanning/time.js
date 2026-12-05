@@ -31,8 +31,9 @@ const workedMinutes = (slot) => {
   return Math.max(0, toMin(slot.endTime) - toMin(slot.startTime) - breakMinutes(slot));
 };
 
-// Présent (au travail, hors pause) à la minute m de la journée ?
-const isPresentAt = (slot, m) => slot.type === 'travail'
+// Présent (au travail, hors pause) à la minute m de la journée ? Un jour
+// dans un autre magasin (slot.elsewhere) ne compte pas ici.
+const isPresentAt = (slot, m) => slot.type === 'travail' && !slot.elsewhere
   && toMin(slot.startTime) <= m && m < toMin(slot.endTime)
   && !(slot.breaks || []).some((b) => toMin(b.start_time) <= m && m < toMin(b.end_time));
 

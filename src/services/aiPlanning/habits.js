@@ -72,15 +72,16 @@ const computeHabits = ({ employees, history, weeks, holidays, openDays, template
         if (holidays.has(date)) continue;
         const s = byKey.get(`${e.id}|${date}`);
         if (s && (s.type === 'conge' || s.type === 'absence')) continue; // pas représentatif
-        statuses.push(s ? s.type : 'vide');
-        if (s && s.type === 'travail') labels.push(slotLabel(s, templates));
+        // Jour dans un autre magasin : habitude « ailleurs » (multi-magasins)
+        statuses.push(s ? (s.elsewhere ? 'ailleurs' : s.type) : 'vide');
+        if (s && s.type === 'travail' && !s.elsewhere) labels.push(slotLabel(s, templates));
       }
       const top = mode(statuses);
       const habit = top && top.share >= HABIT_SHARE ? top.value : 'variable';
       const usual = mode(labels);
       return {
         day: name,
-        habit,                               // 'travail' | 'repos' | 'vide' | 'variable'
+        habit,                               // 'travail' | 'repos' | 'vide' | 'ailleurs' | 'variable'
         share: top ? Math.round(top.share * 100) : 0,
         observed: statuses.length,
         workedShare: statuses.length ? Math.round((labels.length / statuses.length) * 100) : 0,
@@ -144,7 +145,7 @@ const computeHabits = ({ employees, history, weeks, holidays, openDays, template
   const workersOn = (date, filter = () => true) => employees
     .filter(filter)
     .map((e) => byKey.get(`${e.id}|${date}`))
-    .filter((s) => s && s.type === 'travail');
+    .filter((s) => s && s.type === 'travail' && !s.elsewhere);
 
   // Postes réellement remplis (« Gérant », mis par défaut au gérant, n'en est pas un)
   const jobTitles = [...new Set(employees

@@ -51,6 +51,8 @@ Ordre des priorités :
    - les règles de présence par poste ("regles_presence") : une personne de l'un des postes listés compte ;
      "à chaque heure d'ouverture" se vérifie à chaque quart d'heure, pauses comprises : décale les pauses pour qu'elles se relaient.
    Ces règles ne s'appliquent pas au gérant ("est_gerant"), sauf les cases à garder et les jours fermés.
+   Une case de type "ailleurs" : la personne travaille ce jour-là dans un autre magasin ("magasin"). Elle est à garder ;
+   ses heures comptent pour les 48 h et les repos de la personne, mais elle n'est pas présente dans la boutique planifiée.
 2. Les demandes du gérant ("demandes_du_gerant"). Si une demande enfreint une règle stricte, ne la suis pas et explique-le dans "notes".
 3. Les habitudes de chacun ("salaries[].jours") : jours travaillés, jours de repos, horaire habituel, et le rythme des heures
    ("heures_par_semaine") : garde ce rythme même s'il diffère du contrat (ex. 32 h puis 38 h pour un contrat de 35 h).
@@ -123,18 +125,21 @@ const answerSchema = z.object({
 // ── Les faits, mis en forme pour l'IA ──
 const buildFactsForAi = (facts, { mode, requests }) => {
   const codeOf = new Map(facts.employees.map((e, i) => [e.id, `s${i + 1}`]));
-  const keep = (s) => mode !== 'replace' || PROTECTED_TYPES.includes(s.type);
+  const keep = (s) => mode !== 'replace' || PROTECTED_TYPES.includes(s.type) || Boolean(s.elsewhere);
   const h = facts.habits;
   const round = (x) => (x == null ? null : Math.round(x * 10) / 10);
   const slot = (s) => ({
     salarie: codeOf.get(s.userId),
     date: s.date,
-    type: s.type,
+    // Multi-magasins : jour de travail dans un autre magasin
+    type: s.elsewhere ? 'ailleurs' : s.type,
+    ...(s.elsewhere ? { magasin: s.elsewhere.name } : {}),
     ...(s.type === 'travail' ? { debut: s.startTime, fin: s.endTime, pauses: s.breaks.map((b) => `${b.start_time}-${b.end_time}`) } : {}),
   });
 
   return {
     periode: { du: facts.range.start, au: facts.range.end, mois: facts.month.first.slice(0, 7) },
+    ...(facts.site ? { magasin_planifie: facts.site.name } : {}),
     jours: facts.days.map((d) => ({
       date: d.date, jour: DAY_NAMES[d.weekday], ouvert: d.open, ferie: d.holiday, dans_le_mois: d.inMonth,
     })),
@@ -182,7 +187,7 @@ const toSlots = (answer, facts, { mode, userOfCode }) => {
     const userId = userOfCode.get(c.salarie);
     if (!userId) { dropped.push(c); continue; }
     const current = existing.get(`${userId}|${c.date}`);
-    if (current && (mode !== 'replace' || PROTECTED_TYPES.includes(current.type))) { dropped.push(c); continue; }
+    if (current && (mode !== 'replace' || PROTECTED_TYPES.includes(current.type) || current.elsewhere)) { dropped.push(c); continue; }
     slots.push(c.type === 'repos'
       ? { userId, date: c.date, type: 'repos', ...REST, breaks: [] }
       : {

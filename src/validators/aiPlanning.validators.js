@@ -4,6 +4,10 @@ const time = () => z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Horaire invali
 const month = () => z.coerce.number().int().min(1, 'Mois invalide.').max(12, 'Mois invalide.');
 const year = () => z.coerce.number().int().min(2020, 'Année invalide.').max(2100, 'Année invalide.');
 
+// Multi-magasins (5 déc. 2026) : magasin planifié (onglet du planning).
+// Obligatoire à partir de deux magasins ; imposé pour un responsable.
+const siteId = z.string().uuid('Magasin invalide.').optional();
+
 // Une case du planning proposé (même forme que dans Orgaly)
 const slot = z.object({
   userId:    z.string().uuid('Salarié invalide.'),
@@ -32,6 +36,7 @@ const generateSchema = z.object({
   // Retouche d'une proposition déjà faite
   previous:   z.object({ slots: z.array(slot).max(3000) }).optional(),
   refinement: z.string().trim().max(1000, 'Retouche trop longue (1 000 caractères au plus).').optional(),
+  siteId,
 }).refine((d) => !d.refinement || d.previous, { message: 'Aucune proposition à retoucher.' });
 
 // Appliquer une proposition au planning
@@ -40,6 +45,7 @@ const applySchema = z.object({
   month: month(),
   mode:  z.enum(['empty', 'replace']).default('empty'),
   slots: z.array(slot).min(1, 'Rien à appliquer.').max(3000),
+  siteId,
 });
 
 module.exports = { confirmContractSchema, generateSchema, applySchema };

@@ -7,6 +7,8 @@ const {
 } = require('../services/aiPlanning/generate');
 const { recordGeneration, markApplied, countMonthGenerations } = require('../services/aiUsage.service');
 const { AI_MONTHLY_GENERATIONS } = require('../services/billing.service');
+const { siteContext, storedSiteId } = require('../services/sites.service');
+const { userScope } = require('../services/siteScope.service');
 
 // ─────────────────────────────────────────────
 // PLANNING GÉNÉRÉ PAR IA (11 nov. 2026) — règles validées par Cédric :
@@ -27,6 +29,29 @@ const requireAiAccess = async (req, res, next) => {
   }
 };
 
+// Magasin planifié (multi-magasins, 5 déc. 2026). Un seul magasin : null,
+// toute l'entreprise comme avant. À partir de deux : le magasin de l'onglet
+// (siteId), imposé pour un responsable (le sien). Renvoie { site } ou
+// { error: [status, message] }.
+const planningSite = async (req, siteId) => {
+  const ctx = await siteContext(req.user.companyId);
+  if (!ctx) return { site: null };
+  const id = req.scopeSiteId ?? siteId;
+  if (!id) return { error: [400, 'Choisissez d\'abord l\'onglet d\'un magasin : l\'IA prépare le planning magasin par magasin.'] };
+  const s = ctx.byId.get(id);
+  if (!s) return { error: [404, 'Magasin introuvable.'] };
+  const open = (await db.query(
+    `SELECT COALESCE(s.open_days, c.open_days, '1111100') AS open_days
+     FROM sites s JOIN company c ON c.id = s.company_id WHERE s.id = $1`, [s.id]
+  )).rows[0]?.open_days;
+  return {
+    site: {
+      id: s.id, name: s.name, isMain: s.is_main, openDays: open,
+      names: new Map([...ctx.byId.values()].map((x) => [x.id, x.name])),
+    },
+  };
+};
+
 // Mois demandé dans ?year=2027&month=1
 const readMonth = (query) => {
   const year = Number(query.year);
@@ -41,7 +66,9 @@ const getFacts = async (req, res) => {
   const period = readMonth(req.query);
   if (!period) return res.status(400).json({ message: 'Mois invalide.' });
   try {
-    const facts = await gatherFacts(db, req.user.companyId, period);
+    const { site, error } = await planningSite(req, req.query.siteId || undefined);
+    if (error) return res.status(error[0]).json({ message: error[1] });
+    const facts = await gatherFacts(db, req.user.companyId, period, { site });
     res.json({
       month: facts.month,
       range: facts.range,
@@ -71,6 +98,11 @@ const getFacts = async (req, res) => {
 const confirmContract = async (req, res) => {
   const { companyId } = req.user;
   try {
+    // Responsable : seulement les salariés de son magasin
+    if (req.scopeSiteId) {
+      const scope = await userScope(companyId, req.scopeSiteId, req.body.userId);
+      if (!scope?.home) return res.status(403).json({ message: 'Réservé au gérant : ce salarié n\'est pas de votre magasin.' });
+    }
     const result = await db.query(
       `UPDATE users SET planning_hours_confirmed = weekly_hours
        WHERE id = $1 AND company_id = $2 AND is_active = TRUE
@@ -139,6 +171,8 @@ const generate = async (req, res) => {
 const runGeneration = async (req, res, usage) => {
   const { companyId } = req.user;
   const { year, month, mode, requests, previous, refinement } = req.body;
+  const { site, error } = await planningSite(req, req.body.siteId);
+  if (error) return res.status(error[0]).json({ message: error[1] });
   // Pilotage : chaque génération est enregistrée (coût, durée, résultat),
   // réussie ou non ; pas celles de la fausse IA d'essai.
   const meter = {};
@@ -159,7 +193,7 @@ const runGeneration = async (req, res, usage) => {
     });
   };
   try {
-    const facts = await gatherFacts(db, companyId, { year, month });
+    const facts = await gatherFacts(db, companyId, { year, month }, { site });
     const result = await generatePlanning(facts, { mode, requests, previous, refinement, meter });
     await record('proposee');
     const used = usage.used + (fakeAiEnabled() ? 0 : 1);
@@ -203,13 +237,18 @@ const apply = async (req, res) => {
   const { year, month, mode, slots } = req.body;
 
   let toWrite;
+  let site = null;
   try {
-    const facts = await gatherFacts(db, companyId, { year, month });
+    const planned = await planningSite(req, req.body.siteId);
+    if (planned.error) return res.status(planned.error[0]).json({ message: planned.error[1] });
+    site = planned.site;
+    const facts = await gatherFacts(db, companyId, { year, month }, { site });
     const existing = new Map(facts.existing.map((s) => [`${s.userId}|${s.date}`, s]));
     toWrite = slots
       .filter((s) => {
         const current = existing.get(`${s.userId}|${s.date}`);
-        return !current || (mode === 'replace' && !PROTECTED_TYPES.includes(current.type));
+        // Jamais un congé, une absence ni un jour dans un autre magasin
+        return !current || (mode === 'replace' && !PROTECTED_TYPES.includes(current.type) && !current.elsewhere);
       })
       .map((s) => (s.type === 'repos' ? { ...s, startTime: '00:00', endTime: '23:59', breaks: [] } : s));
     const check = checkPlanning({ facts, proposal: toWrite });
@@ -228,14 +267,21 @@ const apply = async (req, res) => {
     await client.query('BEGIN');
     const counts = { added: 0, replaced: 0 };
     for (const s of toWrite) {
+      // Magasin du créneau : celui qu'on planifie (plusieurs magasins), sinon
+      // le magasin du salarié. Un créneau de travail posé entre-temps dans un
+      // autre magasin n'est jamais écrasé.
       const shift = (await client.query(
         `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by, site_id)
-         VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, (SELECT site_id FROM users WHERE id = $1))
+         VALUES ($1, $2, $3, $4, $5, NULL, $6, $7,
+                 CASE WHEN $8 THEN $9::uuid ELSE (SELECT site_id FROM users WHERE id = $1) END)
          ON CONFLICT (user_id, date)
-         DO UPDATE SET start_time = $4, end_time = $5, note = NULL, type = $6, updated_at = NOW()
+         DO UPDATE SET start_time = $4, end_time = $5, note = NULL, type = $6, updated_at = NOW(),
+                       site_id = EXCLUDED.site_id
          WHERE shifts.type NOT IN ('conge', 'absence')
+           AND (NOT $8 OR COALESCE(shifts.type, 'travail') <> 'travail' OR shifts.site_id IS NOT DISTINCT FROM $9::uuid)
          RETURNING id`,
-        [s.userId, companyId, s.date, s.startTime, s.endTime, s.type, adminId]
+        [s.userId, companyId, s.date, s.startTime, s.endTime, s.type, adminId,
+          Boolean(site), site ? storedSiteId({ id: site.id, is_main: site.isMain }) : null]
       )).rows[0];
       if (!shift) continue; // un congé posé entre-temps : on n'y touche pas
       await client.query('DELETE FROM shift_breaks WHERE shift_id = $1', [shift.id]);
