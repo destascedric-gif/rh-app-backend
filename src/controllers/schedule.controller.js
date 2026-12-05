@@ -3,7 +3,7 @@ const { toLocalDateString } = require('../utils/date');
 const { recomputeUsedLeave } = require('../services/leaveBalance.service');
 const { extraMinutesForDay } = require('../services/meetingHours.service');
 const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
-const { findSite, storedSiteId } = require('../services/sites.service');
+const { findSite, storedSiteId, listSites } = require('../services/sites.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -406,7 +406,8 @@ const editedOnText = (date = new Date()) => {
 // layout : « ensemble » (vue d'ensemble) ou « semaines » (semaine par
 // semaine) ; period : semaines complètes (lundi → dimanche, par défaut) ou
 // du 1er au dernier jour du mois ; userIds : salariés choisis dans le menu
-// des employés (tous sinon).
+// des employés (tous sinon) ; siteId : planning d'un seul magasin (onglet
+// du magasin, entreprise à plusieurs magasins).
 const getSchedulePdf = async (req, res) => {
   const { companyId } = req.user;
   const month = String(req.query.month ?? '');
@@ -420,14 +421,30 @@ const getSchedulePdf = async (req, res) => {
     return res.status(400).json({ message: 'Mise en page ou période invalide.' });
   }
   const wanted = String(req.query.userIds ?? '').split(',').filter((id) => UUID_RE.test(id));
+  const siteParam = req.query.siteId ? String(req.query.siteId) : null;
+  if (siteParam && !UUID_RE.test(siteParam)) {
+    return res.status(400).json({ message: 'Magasin invalide.' });
+  }
 
   // Ouvert à toutes les entreprises (choix de Cédric, 2 déc. 2026)
   const company = (await db.query(
-    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work
+    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work,
+            c.multi_site_enabled
      FROM company c WHERE c.id = $1`,
     [companyId]
   )).rows[0];
   if (!company) return res.status(404).json({ message: 'Entreprise introuvable.' });
+
+  // Plusieurs magasins (5 déc. 2026) : PDF d'un magasin, ou de tous avec la
+  // pastille du magasin sur chaque créneau
+  const sites = company.multi_site_enabled ? await listSites(companyId) : [];
+  const multi = sites.length > 1;
+  const site = siteParam ? (multi ? sites.find((x) => x.id === siteParam) : null) : null;
+  if (siteParam && !site) return res.status(404).json({ message: 'Magasin introuvable.' });
+  const mainId = sites.find((x) => x.is_main)?.id ?? null;
+  const siteById = new Map(sites.map((x) => [x.id, x]));
+  const siteOfShift = (s) => s.site_id ?? mainId;
+  const isWork = (s) => (s.type || 'travail') === 'travail';
 
   const [year, mon] = month.split('-').map(Number);
   const days = periodDays(year, mon, period);
@@ -437,7 +454,7 @@ const getSchedulePdf = async (req, res) => {
   // Personnes du planning, dans l'ordre de l'écran (même liste que
   // GET /api/employees?planning=1 : le gérant s'il est dans le planning)
   const people = (await db.query(
-    `SELECT u.id, u.first_name, u.last_name, u.role, u.is_active, u.weekly_hours,
+    `SELECT u.id, u.first_name, u.last_name, u.role, u.is_active, u.weekly_hours, u.site_id,
             CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title
      FROM users u
      JOIN company c ON c.id = u.company_id
@@ -447,14 +464,32 @@ const getSchedulePdf = async (req, res) => {
     [companyId]
   )).rows;
 
-  const shifts = await enrichShifts((await db.query(
+  let shifts = await enrichShifts((await db.query(
     'SELECT * FROM shifts WHERE company_id = $1 AND date BETWEEN $2 AND $3',
     [companyId, start, end]
   )).rows);
 
+  // Magasin : ses salariés et ceux qui viennent y travailler ; un créneau
+  // dans un autre magasin est marqué « away » (compté dans le total)
+  let planning = people;
+  if (site) {
+    const workingHere = new Set(shifts.filter((s) => isWork(s) && siteOfShift(s) === site.id).map((s) => s.user_id));
+    planning = people.filter((p) => (p.site_id ?? mainId) === site.id || workingHere.has(p.id));
+    shifts = shifts.map((s) => {
+      if (!isWork(s) || siteOfShift(s) === site.id) return s;
+      const other = siteById.get(siteOfShift(s));
+      return { ...s, away: { name: other?.name ?? 'un autre magasin', color: other?.color ?? null } };
+    });
+  } else if (multi) {
+    shifts = shifts.map((s) => {
+      const mark = isWork(s) ? siteById.get(siteOfShift(s)) : null;
+      return mark ? { ...s, siteMark: { name: mark.name, color: mark.color } } : s;
+    });
+  }
+
   // Salariés partis : seulement s'ils ont encore des créneaux sur la période
   const withShifts = new Set(shifts.map((s) => s.user_id));
-  let shown = people.filter((p) => p.is_active !== false || withShifts.has(p.id));
+  let shown = planning.filter((p) => p.is_active !== false || withShifts.has(p.id));
   if (wanted.length > 0) shown = shown.filter((p) => wanted.includes(p.id));
   if (shown.length === 0) {
     return res.status(400).json({ message: 'Aucun salarié à mettre dans le PDF.' });
@@ -496,9 +531,17 @@ const getSchedulePdf = async (req, res) => {
   const primary = !company.primary_color || company.primary_color.toUpperCase() === '#1C4ED8'
     ? '#3457D5' : company.primary_color;
 
+  // Jours d'ouverture : ceux du magasin ; « tous les magasins » : un jour
+  // n'est fermé que si tous le sont (comme l'onglet Tous de l'écran)
+  const openDays = site ? site.open_days
+    : multi ? [0, 1, 2, 3, 4, 5, 6].map((i) => (sites.some((x) => (x.open_days ?? '')[i] === '1') ? '1' : '0')).join('')
+    : company.open_days;
+
   const pdf = await generateSchedulePdf({
     layout, period, year, month: mon,
-    company: { ...company, primary_color: primary },
+    company: { ...company, primary_color: primary, open_days: openDays },
+    site: site ? { name: site.name, color: site.color } : null,
+    sites: multi && !site ? sites.map((x) => ({ name: x.name, color: x.color })) : null,
     people: shown,
     shifts,
     extraMinutes,
@@ -508,10 +551,12 @@ const getSchedulePdf = async (req, res) => {
     editedOn: editedOnText(),
   });
 
-  const title = `Planning ${MONTH_NAMES[mon - 1]} ${year}`;
+  const title = `Planning ${MONTH_NAMES[mon - 1]} ${year}${site ? ` - ${site.name}` : ''}`;
+  // Nom de fichier de secours sans accents ni espaces (vieux navigateurs)
+  const ascii = site ? `-${site.name.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '')}` : '';
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition',
-    `attachment; filename="Planning-${month}.pdf"; filename*=UTF-8''${encodeURIComponent(`${title}.pdf`)}`);
+    `attachment; filename="Planning-${month}${ascii}.pdf"; filename*=UTF-8''${encodeURIComponent(`${title}.pdf`)}`);
   res.setHeader('Cache-Control', 'no-store');
   res.send(pdf);
 };

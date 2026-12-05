@@ -13,6 +13,10 @@ const PDFDocument = require('pdfkit');
 // les réunions hors créneau si l'entreprise les compte comme travail : le
 // même calcul que la colonne Total de la vue Semaine.
 // Maquettes validées : Maquette design/PDF du planning (2 déc 2026)/.
+// Plusieurs magasins (5 déc. 2026) : PDF d'un magasin (ses salariés et ceux
+// qui viennent en renfort ; un créneau dans un autre magasin en pointillés,
+// « À … », compté dans le total avec « dont … ici ») ou de tous les magasins
+// (pastille de couleur du magasin sur chaque créneau).
 // ─────────────────────────────────────────────────────────────
 
 const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin',
@@ -61,6 +65,16 @@ const workBox = (doc, x, y, w, h, r, s) => {
   if (line) doc.roundedRect(x + 0.4, y + 0.4, w - 0.8, h - 0.8, Math.min(r, w / 2, h / 2)).lineWidth(0.7).fillAndStroke(bg, line);
   else box(doc, x, y, w, h, r, bg);
   return fg;
+};
+
+// Créneau dans un autre magasin : cadre blanc en pointillés
+const awayFrame = (doc, x, y, w, h, r) => {
+  doc.roundedRect(x + 0.4, y + 0.4, w - 0.8, h - 0.8, Math.min(r, w / 2, h / 2))
+     .lineWidth(0.7).dash(1.6, { space: 1.4 }).fillAndStroke('#FFFFFF', C.borderDark).undash();
+};
+// Pastille de couleur d'un magasin
+const siteDot = (doc, cx, cy, r, color) => {
+  doc.circle(cx, cy, r).fill(validColor(color) ? color : C.light);
 };
 
 // Espaces insécables fines (dates, nombres) : la police standard des PDF ne
@@ -167,9 +181,10 @@ const prepare = (input) => {
   const shiftByKey = new Map();
   for (const s of input.shifts) shiftByKey.set(`${s.user_id}|${s.date}`, s);
   const shiftOf = (userId, day) => shiftByKey.get(`${userId}|${day}`);
+  // Quelqu'un travaille ce jour-là dans ce magasin (pas ailleurs)
   const someoneWorks = (day) => input.people.some((p) => {
     const s = shiftOf(p.id, day);
-    return s && (s.type || 'travail') === 'travail';
+    return s && (s.type || 'travail') === 'travail' && !s.away;
   });
 
   // Semaines complètes : une semaine à cheval sur le mois d'avant ou d'après
@@ -189,12 +204,17 @@ const prepare = (input) => {
     return work + extraOf(userId, day);
   };
   const totalOver = (userId, list) => list.reduce((sum, d) => sum + minutesOf(userId, d), 0);
+  // Heures dans un autre magasin (PDF d'un magasin)
+  const awayOver = (userId, list) => list.reduce((sum, d) => {
+    const s = shiftOf(userId, d);
+    return sum + (s?.away ? (s.net_minutes ?? 0) : 0);
+  }, 0);
 
   // Jour fermé sans aucun créneau de travail : colonne étroite
   const narrow = (day) => openDays[weekday(day)] === '0' && !someoneWorks(day);
 
   const primary = validColor(company.primary_color) ? company.primary_color : '#3457D5';
-  return { ...input, days, inMonth, holidays, shiftOf, minutesOf, totalOver, narrow, primary };
+  return { ...input, days, inMonth, holidays, shiftOf, minutesOf, totalOver, awayOver, narrow, primary };
 };
 
 // ── Morceaux communs ─────────────────────────────────────────
@@ -212,8 +232,21 @@ const header = (doc, P, title) => {
   const W = doc.page.width;
   doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.muted)
      .text(fit(doc, clean(P.company.name).toUpperCase(), (W - 2 * M - 240) * 0.9), M, M, { characterSpacing: 0.6, lineBreak: false });
-  doc.font('Helvetica-Bold').fontSize(17).fillColor(C.ink)
-     .text(`Planning de ${MONTHS[P.month - 1]} ${P.year}`, M, M + 11, { lineBreak: false });
+  const main = `Planning de ${MONTHS[P.month - 1]} ${P.year}`;
+  if (P.site) {
+    // Nom du magasin en grand, dans sa couleur (plus petit s'il est long)
+    const room = W - 2 * M - 240;
+    let size = 17;
+    const widthAt = (sz) => doc.font('Helvetica-Bold').fontSize(sz).widthOfString(`${main} · ${clean(P.site.name)}`);
+    while (size > 12 && widthAt(size) > room) size -= 0.5;
+    doc.font('Helvetica-Bold').fontSize(size).fillColor(C.ink).text(main, M, M + 11 + (17 - size) / 2, { lineBreak: false });
+    const x = M + doc.widthOfString(`${main} · `);
+    doc.fillColor(validColor(P.site.color) ? shade(P.site.color, 0.8) : C.ink)
+       .text(fit(doc, clean(P.site.name), M + room - x), x, M + 11 + (17 - size) / 2, { lineBreak: false });
+    doc.fillColor(C.light).text('·', M + doc.widthOfString(`${main} `), M + 11 + (17 - size) / 2, { lineBreak: false });
+  } else {
+    doc.font('Helvetica-Bold').fontSize(17).fillColor(C.ink).text(main, M, M + 11, { lineBreak: false });
+  }
   const who = P.filtered ? ` · ${P.people.length} salarié${P.people.length > 1 ? 's' : ''} choisi${P.people.length > 1 ? 's' : ''}` : '';
   doc.font('Helvetica').fontSize(8.5).fillColor(C.muted)
      .text(fit(doc, `${title} · ${periodText(P)}${who}`, W - 2 * M), M, M + 32, { lineBreak: false });
@@ -244,8 +277,10 @@ const legend = (doc, P, x, y, maxW, extra) => {
       kind: 'tpl', color: t.color, label: `${clean(t.name)} ${hhmm(t.start_time)}–${hhmm(t.end_time)}`,
     })),
     { kind: 'free', label: 'Autre horaire' },
+    ...(P.site ? [{ kind: 'away', label: 'Dans un autre magasin' }] : []),
     { kind: 'leave', label: 'Congé / absence' },
     { kind: 'holiday', label: 'Jour férié' },
+    ...(P.sites ?? []).map((x) => ({ kind: 'site', color: x.color, label: clean(x.name) })),
   ];
   if (extra) items.push({ kind: 'text', label: extra });
   doc.font('Helvetica').fontSize(7);
@@ -257,6 +292,8 @@ const legend = (doc, P, x, y, maxW, extra) => {
     if (it.kind === 'free') doc.roundedRect(cx + 0.4, cy - 0.6, 10.2, 8.2, 2.5).lineWidth(0.7).fillAndStroke('#fff', C.free);
     if (it.kind === 'leave') box(doc, cx, cy - 1, 11, 9, 2.5, C.grey);
     if (it.kind === 'holiday') box(doc, cx, cy - 1, 11, 9, 2.5, tint(P.primary, 0.14));
+    if (it.kind === 'away') awayFrame(doc, cx, cy - 1, 11, 9, 2.5);
+    if (it.kind === 'site') siteDot(doc, cx + 5.5, cy + 3.5, 3, it.color);
     doc.fillColor(it.kind === 'text' ? C.over : C.muted)
        .text(it.label, cx + (it.kind === 'text' ? 0 : 15), cy + 0.5, { lineBreak: false });
     cx += w + 18;
@@ -408,11 +445,20 @@ const drawOverview = (doc, P) => {
       const s = P.shiftOf(p.id, d);
       if (!s) return;
       const bx = x + 1.1, bw = w - 2.2, by = y + 3, bh = ROW_H - 6;
-      if ((s.type || 'travail') === 'travail') {
+      if (s.away) {
+        // Ailleurs : pointillés, horaire en gris, pastille de l'autre magasin
+        awayFrame(doc, bx, by, bw, bh, 3);
+        doc.font('Helvetica').fontSize(timeSize).fillColor(C.light)
+           .text(hhmm(s.start_time), bx, y + 8.5, { width: bw, align: 'center', lineBreak: false })
+           .text(hhmm(s.end_time), bx, y + 17, { width: bw, align: 'center', lineBreak: false });
+        siteDot(doc, bx + bw / 2, y + 27.6, 1.7, s.away.color);
+      } else if ((s.type || 'travail') === 'travail') {
         const fg = workBox(doc, bx, by, bw, bh, 3, s);
+        const up = s.siteMark ? 1.5 : 0;
         doc.font('Helvetica-Bold').fontSize(timeSize).fillColor(fg)
-           .text(hhmm(s.start_time), bx, y + 10, { width: bw, align: 'center', lineBreak: false })
-           .text(hhmm(s.end_time), bx, y + 19.5, { width: bw, align: 'center', lineBreak: false });
+           .text(hhmm(s.start_time), bx, y + 10 - up, { width: bw, align: 'center', lineBreak: false })
+           .text(hhmm(s.end_time), bx, y + 19.5 - up, { width: bw, align: 'center', lineBreak: false });
+        if (s.siteMark) siteDot(doc, bx + bw / 2, y + 27.6, 1.7, s.siteMark.color);
       } else if (s.type === 'repos') {
         doc.font('Helvetica').fontSize(labelSize).fillColor(C.light)
            .text('Repos', x, y + 14.5, { width: w, align: 'center', lineBreak: false });
@@ -422,8 +468,13 @@ const drawOverview = (doc, P) => {
            .text(leaveLabel(s, true), x, y + 14.5, { width: w, align: 'center', lineBreak: false });
       }
     });
+    const away = P.awayOver(p.id, days);
     doc.font('Helvetica-Bold').fontSize(9).fillColor(C.ink)
-       .text(fmtH(P.totalOver(p.id, days)), totalX, y + 13.5, { width: TOTAL_W, align: 'center', lineBreak: false });
+       .text(fmtH(P.totalOver(p.id, days)), totalX, y + (away ? 9.5 : 13.5), { width: TOTAL_W, align: 'center', lineBreak: false });
+    if (away) {
+      doc.font('Helvetica').fontSize(5.6).fillColor(C.muted);
+      doc.text(fit(doc, `dont ${fmtH(P.totalOver(p.id, days) - away)} ici`, TOTAL_W - 3), totalX, y + 20.5, { width: TOTAL_W, align: 'center', lineBreak: false });
+    }
     y += ROW_H;
   });
   drawFrame(top, y, HEAD_H, true);
@@ -577,17 +628,32 @@ const drawWeeks = (doc, P) => {
         const s = P.shiftOf(p.id, day);
         if (!s) return;
         const px = x + 2.5, pw = w - 5, py = y + 2.5, ph = ROW_H - 5;
-        if ((s.type || 'travail') === 'travail') {
+        if (s.away) {
+          // Ailleurs : pointillés, « À <magasin> » puis l'horaire, en gris
+          awayFrame(doc, px, py, pw, ph, 4);
+          siteDot(doc, px + 5, py + 5.4, 1.8, s.away.color);
+          doc.font('Helvetica').fontSize(5.8).fillColor(C.muted);
+          doc.text(fit(doc, `À ${clean(s.away.name)}`, pw - 12), px + 9, py + 2.9, { lineBreak: false });
+          doc.font('Helvetica').fontSize(6.4).fillColor(C.light)
+             .text(`${hhmm(s.start_time)} – ${hhmm(s.end_time)}`, px, py + 10.2, { width: pw, align: 'center', lineBreak: false });
+        } else if ((s.type || 'travail') === 'travail') {
           const fg = workBox(doc, px, py, pw, ph, 4, s);
           const breaks = s.breaks ?? [];
-          doc.font('Helvetica-Bold').fontSize(7.6).fillColor(fg)
-             .text(`${hhmm(s.start_time)} – ${hhmm(s.end_time)}`, px, py + (breaks.length ? 2.6 : 5.6), { width: pw, align: 'center', lineBreak: false });
+          // Tous les magasins : pastille du magasin à gauche, horaire décalé
+          const left = s.siteMark ? 6 : 0;
+          if (s.siteMark) siteDot(doc, px + 4.2, py + ph / 2, 1.8, s.siteMark.color);
+          const time = `${hhmm(s.start_time)} – ${hhmm(s.end_time)}`;
+          let size = 7.6;
+          doc.font('Helvetica-Bold');
+          while (s.siteMark && size > 6.4 && doc.fontSize(size).widthOfString(time) > pw - left - 2) size -= 0.2;
+          doc.fontSize(size).fillColor(fg)
+             .text(time, px + left, py + (breaks.length ? 2.6 : 5.6) + (7.6 - size) / 2, { width: pw - left, align: 'center', lineBreak: false });
           if (breaks.length) {
             const txt = breaks.length === 1
               ? `pause ${hhmm(breaks[0].start_time)}–${hhmm(breaks[0].end_time)}`
               : `${breaks.length} pauses`;
             doc.font('Helvetica').fontSize(5.8).fillColor(C.muted)
-               .text(txt, px, py + 10.6, { width: pw, align: 'center', lineBreak: false });
+               .text(txt, px + left, py + 10.6, { width: pw - left, align: 'center', lineBreak: false });
           }
         } else if (s.type === 'repos') {
           doc.font('Helvetica').fontSize(6.8).fillColor(C.light).text('Repos', x, y + 8.3, { width: w, align: 'center', lineBreak: false });
@@ -597,8 +663,13 @@ const drawWeeks = (doc, P) => {
         }
       });
       const min = P.totalOver(p.id, week.filter(shown));
+      const away = P.awayOver(p.id, week.filter(shown));
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(!partial && overContract(p, min) ? C.over : C.ink)
-         .text(fmtH(min), totalX, y + 7.8, { width: TOTAL_W, align: 'center', lineBreak: false });
+         .text(fmtH(min), totalX, y + (away ? 4 : 7.8), { width: TOTAL_W, align: 'center', lineBreak: false });
+      if (away) {
+        doc.font('Helvetica').fontSize(5.4).fillColor(C.muted);
+        doc.text(fit(doc, `dont ${fmtH(min - away)} ici`, TOTAL_W - 3), totalX, y + 14, { width: TOTAL_W, align: 'center', lineBreak: false });
+      }
       y += ROW_H;
     });
     drawFrame(top, y);
@@ -610,7 +681,11 @@ const drawWeeks = (doc, P) => {
   const totLabel = P.period === 'semaines'
     ? `Total du ${shortDate(P.days[0])} au ${shortDate(P.days[P.days.length - 1])} :`
     : 'Total du mois :';
-  const parts = P.people.map((p) => `${clean(p.first_name)} ${fmtH(P.totalOver(p.id, P.days))}`);
+  const parts = P.people.map((p) => {
+    const total = P.totalOver(p.id, P.days);
+    const away = P.awayOver(p.id, P.days);
+    return `${clean(p.first_name)} ${fmtH(total)}${away ? ` (dont ${fmtH(total - away)} ici)` : ''}`;
+  });
   const meet = meetingsText(P);
   doc.font('Helvetica-Bold').fontSize(7.5);
   const labelW = doc.widthOfString(totLabel) + 8;
