@@ -104,8 +104,22 @@ const setUserSites = async ({ client = db, companyId, userId, siteId, backupSite
   }
 
   if (siteId !== undefined) {
+    const before = (await client.query(
+      'SELECT site_id FROM users WHERE id = $1 AND company_id = $2', [userId, companyId]
+    )).rows[0];
+    const next = storedSiteId(site);
     await client.query('UPDATE users SET site_id = $1 WHERE id = $2 AND company_id = $3',
-      [storedSiteId(site), userId, companyId]);
+      [next, userId, companyId]);
+    // Changement de magasin : ses créneaux à venir posés dans l'ancien
+    // magasin le suivent (le passé reste où il a eu lieu)
+    if (before && (before.site_id ?? null) !== next) {
+      await client.query(
+        `UPDATE shifts SET site_id = $1, updated_at = NOW()
+         WHERE user_id = $2 AND company_id = $3 AND date >= CURRENT_DATE
+           AND site_id IS NOT DISTINCT FROM $4::uuid`,
+        [next, userId, companyId, before.site_id ?? null]
+      );
+    }
   }
   // Magasin principal effectif du salarié (NULL = principal de l'entreprise)
   const home = (await client.query(

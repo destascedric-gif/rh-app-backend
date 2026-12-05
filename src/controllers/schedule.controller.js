@@ -3,6 +3,7 @@ const { toLocalDateString } = require('../utils/date');
 const { recomputeUsedLeave } = require('../services/leaveBalance.service');
 const { extraMinutesForDay } = require('../services/meetingHours.service');
 const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
+const { findSite, storedSiteId } = require('../services/sites.service');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -224,29 +225,57 @@ const getTeamSchedule = async (req, res) => {
 // Body: { userId, date, startTime, endTime, note, breaks: [{startTime, endTime, label}] }
 const createShift = async (req, res) => {
   const { companyId, id: adminId } = req.user;
-  const { userId, date, startTime, endTime, note, breaks = [], type = 'travail' } = req.body;
+  const { userId, date, startTime, endTime, note, breaks = [], type = 'travail', siteId } = req.body;
 
   // Vérifie que l'employé appartient à l'entreprise
   const empCheck = await db.query(
-    'SELECT id FROM users WHERE id = $1 AND company_id = $2',
+    'SELECT id, first_name, site_id FROM users WHERE id = $1 AND company_id = $2',
     [userId, companyId]
   );
   if (empCheck.rows.length === 0) {
     return res.status(404).json({ message: 'Employé introuvable.' });
+  }
+  const emp = empCheck.rows[0];
+
+  // Magasin du créneau (multi-magasins, 5 déc. 2026). Choisi (onglet d'un
+  // magasin) : vérifié ; sinon le magasin principal du salarié. NULL = magasin
+  // principal de l'entreprise. Un seul créneau par jour et par personne : on
+  // ne remplace pas en silence un créneau de travail posé dans un autre magasin.
+  const chosen = Boolean(siteId);
+  let site = emp.site_id;
+  if (chosen) {
+    const found = await findSite(companyId, siteId);
+    if (!found) return res.status(404).json({ message: 'Magasin introuvable.' });
+    site = storedSiteId(found);
+    const other = (await db.query(
+      `SELECT st.name FROM shifts s
+       LEFT JOIN sites st ON st.id = COALESCE(s.site_id, (SELECT id FROM sites WHERE company_id = s.company_id AND is_main))
+       WHERE s.user_id = $1 AND s.date = $2 AND COALESCE(s.type, 'travail') = 'travail'
+         AND s.site_id IS DISTINCT FROM $3::uuid`,
+      [userId, date, site]
+    )).rows[0];
+    if (other && type === 'travail') {
+      return res.status(409).json({
+        message: `${emp.first_name} travaille déjà ${other.name ? `à ${other.name}` : 'dans un autre magasin'} ce jour-là : `
+          + 'un seul créneau par jour. Modifiez-le depuis le planning de ce magasin.',
+      });
+    }
   }
 
   const client = await db.connect();
   try {
     await client.query('BEGIN');
 
-    // Crée le créneau (ON CONFLICT remplace si même jour/employé)
+    // Crée le créneau (ON CONFLICT remplace si même jour/employé ; sans
+    // magasin choisi, le créneau remplacé garde son magasin)
     const shiftResult = await client.query(
-      `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by, site_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (user_id, date)
-       DO UPDATE SET start_time = $4, end_time = $5, note = $6, type = $7, updated_at = NOW()
+       DO UPDATE SET start_time = $4, end_time = $5, note = $6, type = $7, updated_at = NOW(),
+                     site_id = CASE WHEN $10 THEN $9 ELSE shifts.site_id END
        RETURNING *`,
-      [userId, companyId, date, startTime, endTime, note, type, adminId]
+      [userId, companyId, date, startTime, endTime, note, type, adminId, site, chosen]
     );
 
     const shift = shiftResult.rows[0];

@@ -1,6 +1,10 @@
 const { z } = require('zod');
 const { requiredString, optionalText, timeString } = require('./common');
 
+// Multi-magasins (5 déc. 2026) : magasin du créneau (onglet du planning).
+// Absent = magasin principal du salarié ; un créneau existant garde le sien.
+const siteId = z.string().uuid('Magasin invalide.').nullable().optional();
+
 const SHIFT_TYPES = ['travail', 'conge', 'repos', 'absence'];
 
 const breakSchema = z.object({
@@ -24,6 +28,7 @@ const createShiftSchema = z.object({
   note:      optionalText(),
   breaks:    z.array(breakSchema).optional(),
   type:      z.enum(SHIFT_TYPES, { error: 'Type de créneau invalide.' }).optional(),
+  siteId,
 })
   .refine((d) => d.startTime < d.endTime, { message: "L'heure de début doit être avant l'heure de fin.", path: ['startTime'] })
   .refine(breaksWithinShift, BREAKS_ERROR);

@@ -317,8 +317,8 @@ const reviewRequest = async (req, res) => {
 
       for (const date of dates) {
         await db.query(
-          `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by)
-           VALUES ($1, $2, $3, '00:00', '23:59', $4, $5, $6)
+          `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by, site_id)
+           VALUES ($1, $2, $3, '00:00', '23:59', $4, $5, $6, (SELECT site_id FROM users WHERE id = $1))
            ON CONFLICT (user_id, date) DO UPDATE SET
              start_time = '00:00', end_time = '23:59', note = $4, type = $5, updated_at = NOW()`,
           [request.employee_id, companyId, date, request.leave_type, shiftType, adminId]

@@ -197,8 +197,8 @@ const applyWeekTemplate = async (req, res) => {
       if (current && mode === 'empty') { counts.kept += 1; continue; }
 
       const shift = (await client.query(
-        `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by)
-         VALUES ($1, $2, $3, $4, $5, NULL, $6, $7)
+        `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, note, type, created_by, site_id)
+         VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, (SELECT site_id FROM users WHERE id = $1))
          ON CONFLICT (user_id, date)
          DO UPDATE SET start_time = $4, end_time = $5, note = NULL, type = $6, updated_at = NOW()
          RETURNING id`,
