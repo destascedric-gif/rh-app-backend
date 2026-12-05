@@ -12,6 +12,9 @@ const stripe = require('../config/stripe');
 //   10 générations par mois.
 // Salarié compté = compte employé actif ou invitation en attente (le gérant
 // n'est pas compté). À garder identique côté site : src/legal/legalInfo.js.
+// Plusieurs magasins (décision de Cédric, 5 déc. 2026) : le plafond est de
+// 79 € HT par mois PAR MAGASIN ; les salariés restent comptés une fois et
+// les 3 offerts le sont par entreprise.
 const FREE_EMPLOYEES       = 3;
 const PRICE_PER_EMPLOYEE   = 3.9;
 const MONTHLY_CAP          = 79;
@@ -23,15 +26,22 @@ const AI_MONTHLY_GENERATIONS = Number(process.env.AI_PLANNING_MONTHLY_LIMIT) || 
 const PRICE_PER_EMPLOYEE_CENTS = Math.round(PRICE_PER_EMPLOYEE * 100); // 390
 const MONTHLY_CAP_CENTS        = Math.round(MONTHLY_CAP * 100);        // 7900
 
-// Prix HT pour un nombre de salariés (calcul en centimes, sans arrondi flottant)
-const computePrice = (employees) => {
+const capCents = (sites) => MONTHLY_CAP_CENTS * Math.max(1, Number(sites) || 1);
+// Plafond atteint ? (79 € HT par magasin)
+const isCapped = (billedEmployees, sites = 1) => billedEmployees * PRICE_PER_EMPLOYEE_CENTS > capCents(sites);
+
+// Prix HT pour un nombre de salariés et de magasins (calcul en centimes,
+// sans arrondi flottant). Un seul magasin : comme avant.
+const computePrice = (employees, sites = 1) => {
   const billed = Math.max(0, (Number(employees) || 0) - FREE_EMPLOYEES);
-  const cents = Math.min(MONTHLY_CAP_CENTS, billed * PRICE_PER_EMPLOYEE_CENTS);
+  const cents = Math.min(capCents(sites), billed * PRICE_PER_EMPLOYEE_CENTS);
   return {
     billedEmployees: billed,
     monthly: cents / 100,
     annual: (cents * ANNUAL_MONTHS_PAID) / 100,
-    capped: billed * PRICE_PER_EMPLOYEE_CENTS > MONTHLY_CAP_CENTS,
+    capped: isCapped(billed, sites),
+    sites: Math.max(1, Number(sites) || 1),
+    cap: capCents(sites) / 100,
   };
 };
 
@@ -63,12 +73,13 @@ const billingConfigured = Boolean(
 const aiBillingConfigured = Boolean(stripe && AI_PRICE);
 
 // Prix Stripe (et quantité) de l'abonnement Orgaly selon le rythme et le
-// nombre de salariés facturés : au-delà du plafond, prix fixe en quantité 1.
-const resolveBasePrice = (interval, billedEmployees) => {
+// nombre de salariés facturés : au-delà du plafond, prix fixe (79 € HT) en
+// quantité = nombre de magasins (1 sans multi-magasins).
+const resolveBasePrice = (interval, billedEmployees, sites = 1) => {
   const prices = BASE_PRICES[interval];
   if (!prices) return null;
-  return billedEmployees * PRICE_PER_EMPLOYEE_CENTS > MONTHLY_CAP_CENTS
-    ? { priceId: prices.capped, quantity: 1 }
+  return isCapped(billedEmployees, sites)
+    ? { priceId: prices.capped, quantity: Math.max(1, Number(sites) || 1) }
     : { priceId: prices.perEmployee, quantity: billedEmployees };
 };
 
@@ -76,7 +87,7 @@ const resolveBasePrice = (interval, billedEmployees) => {
 // « Payer » : Stripe n'y montre qu'une quantité (« Orgaly Pro × 3 ») qui
 // correspond aux salariés payants, ce qui surprenait (19 nov. 2026).
 const frEuros = (n) => n.toLocaleString('fr-FR', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 });
-const checkoutMessage = (product, interval, employees) => {
+const checkoutMessage = (product, interval, employees, sites = 1) => {
   if (product === 'ai') {
     return `Option IA avancée : ${AI_MONTHLY_GENERATIONS} plannings du mois générés par mois, `
       + `${frEuros(AI_OPTION_PRICE)} € HT par mois, sans engagement.`;
@@ -84,9 +95,11 @@ const checkoutMessage = (product, interval, employees) => {
   const billed = Math.max(0, employees - FREE_EMPLOYEES);
   const yearly = interval === 'year';
   const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
-  const head = billed * PRICE_PER_EMPLOYEE_CENTS > MONTHLY_CAP_CENTS
-    ? `${plural(employees, 'salarié')} : le plafond est atteint, vous payez `
-      + (yearly ? `${frEuros(MONTHLY_CAP * ANNUAL_MONTHS_PAID)} € HT par an.` : `${frEuros(MONTHLY_CAP)} € HT par mois.`)
+  const n = Math.max(1, Number(sites) || 1);
+  const head = isCapped(billed, n)
+    ? `${plural(employees, 'salarié')}${n > 1 ? `, ${n} magasins` : ''} : le plafond est atteint, vous payez `
+      + (yearly ? `${frEuros(MONTHLY_CAP * ANNUAL_MONTHS_PAID * n)} € HT par an` : `${frEuros(MONTHLY_CAP * n)} € HT par mois`)
+      + (n > 1 ? ` (${frEuros(MONTHLY_CAP)} € HT par mois et par magasin).` : '.')
     : `${plural(employees, 'salarié')}, dont ${FREE_EMPLOYEES} offerts : vous payez pour ${plural(billed, 'salarié')}, `
       + (yearly
         ? `${frEuros(PRICE_PER_EMPLOYEE * ANNUAL_MONTHS_PAID)} € HT par an chacun.`
@@ -113,9 +126,23 @@ const countActiveEmployees = async (companyId) => {
   return result.rows[0].count;
 };
 
-// Aligne l'abonnement Orgaly sur le nombre de salariés, en changeant de prix
-// (par salarié ↔ plafond) si le seuil est franchi. Appelée après chaque
-// ajout / désactivation / réactivation. Un échec ici ne doit jamais bloquer
+// Magasins comptés pour le plafond : ceux de l'entreprise quand Cédric a
+// activé les multi-magasins pour elle (pilotage), sinon 1.
+const countBilledSites = async (companyId) => {
+  const result = await db.query(
+    `SELECT CASE WHEN c.multi_site_enabled
+                 THEN GREATEST(1, (SELECT COUNT(*)::int FROM sites s WHERE s.company_id = c.id))
+                 ELSE 1 END AS n
+     FROM company c WHERE c.id = $1`,
+    [companyId]
+  );
+  return result.rows[0]?.n ?? 1;
+};
+
+// Aligne l'abonnement Orgaly sur le nombre de salariés (et de magasins), en
+// changeant de prix (par salarié ↔ plafond) si le seuil est franchi. Appelée
+// après chaque ajout / désactivation / réactivation de salarié, et après
+// l'ajout ou la suppression d'un magasin. Un échec ici ne doit jamais bloquer
 // l'action RH elle-même : on le journalise (remonté à Sentry) et on continue.
 const syncSubscriptionQuantity = async (companyId) => {
   if (!stripe) return;
@@ -135,7 +162,7 @@ const syncSubscriptionQuantity = async (companyId) => {
     // (quantité 0, acceptée par Stripe) au lieu d'être résilié. Avant le
     // 19 nov. 2026 il était résilié, et un gérant qui remettait ensuite ses
     // salariés n'était plus jamais facturé.
-    const resolved = resolveBasePrice(company.billing_interval, billed);
+    const resolved = resolveBasePrice(company.billing_interval, billed, await countBilledSites(companyId));
     await stripe.subscriptionItems.update(company.stripe_subscription_item_id, {
       price:    resolved.priceId,
       quantity: resolved.quantity,
@@ -244,6 +271,7 @@ module.exports = {
   resolveBasePrice,
   checkoutMessage,
   countActiveEmployees,
+  countBilledSites,
   syncSubscriptionQuantity,
   applySubscription,
   restartAfterTrialDiscount,

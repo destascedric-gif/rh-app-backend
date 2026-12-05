@@ -2,13 +2,14 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const db = require('../config/db');
 const { DEMO_EMAIL_DOMAIN } = require('../config/mailer');
-const { PRICING, FREE_EMPLOYEES, computePrice } = require('../services/billing.service');
+const { PRICING, FREE_EMPLOYEES, computePrice, syncSubscriptionQuantity } = require('../services/billing.service');
 
 // Prix calculé d'une entreprise (tarifs du 13 nov. 2026) : rien n'est encore
 // encaissé, c'est ce qu'elle paierait. Gratuite pour toujours (SAS LLDB) ou
 // en période d'essai : 0 € à payer aujourd'hui, prix « normal » gardé à côté.
 const withPrice = (c) => {
-  const price = computePrice(c.employees + (c.pending_invites || 0));
+  // Plafond de 79 € HT par magasin quand les multi-magasins sont activés
+  const price = computePrice(c.employees + (c.pending_invites || 0), c.multi_site_enabled ? c.sites : 1);
   const inTrial = Boolean(c.trial_ends_at && new Date(c.trial_ends_at) > new Date());
   return {
     ...c,
@@ -421,6 +422,8 @@ const setCompanyMultiSite = async (req, res) => {
       [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
     );
     if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
+    // Le plafond dépend du nombre de magasins : abonnement Stripe réaligné
+    await syncSubscriptionQuantity(id);
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);

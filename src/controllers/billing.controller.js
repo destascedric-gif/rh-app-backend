@@ -9,6 +9,7 @@ const {
   resolveBasePrice,
   checkoutMessage,
   countActiveEmployees,
+  countBilledSites,
   applySubscription,
   restartAfterTrialDiscount,
   billingConfigured,
@@ -44,6 +45,7 @@ const getBilling = async (req, res) => {
     if (!company) return res.status(404).json({ message: 'Entreprise introuvable.' });
 
     const activeEmployees = await countActiveEmployees(companyId);
+    const sites = await countBilledSites(companyId);
     const trialEndsAt = company.trial_ends_at;
     res.json({
       plan:                company.plan,
@@ -54,7 +56,8 @@ const getBilling = async (req, res) => {
       hasBillingAccount:   Boolean(company.stripe_customer_id),
       activeEmployees,
       pricing:             PRICING,
-      price:               computePrice(activeEmployees),
+      // price.sites / price.cap : plafond de 79 € HT par magasin
+      price:               computePrice(activeEmployees, sites),
       freeForever:         company.free_forever,
       trialEndsAt,
       inTrial:             Boolean(trialEndsAt && new Date(trialEndsAt) > new Date()),
@@ -102,6 +105,7 @@ const createCheckoutSession = async (req, res) => {
 
     let lineItems;
     let employees = 0;
+    let sites = 1;
     const subscriptionData = { metadata: { companyId, product } };
     if (product === 'base') {
       if (company.free_forever) return res.status(409).json({ message: 'Votre abonnement est offert.' });
@@ -111,7 +115,8 @@ const createCheckoutSession = async (req, res) => {
       if (billed === 0) {
         return res.status(409).json({ message: `Rien à payer : Orgaly est gratuit jusqu'à ${PRICING.freeEmployees} salariés.` });
       }
-      const base = resolveBasePrice(interval, billed);
+      sites = await countBilledSites(companyId);
+      const base = resolveBasePrice(interval, billed, sites);
       lineItems = [{ price: base.priceId, quantity: base.quantity }];
       const trialEnd = new Date(company.trial_ends_at).getTime();
       if (trialEnd - Date.now() > MIN_TRIAL_MS) subscriptionData.trial_end = Math.floor(trialEnd / 1000);
@@ -159,7 +164,7 @@ const createCheckoutSession = async (req, res) => {
       consent_collection:   { terms_of_service: 'required' },
       custom_text: {
         // Explique la quantité affichée par Stripe (« × 3 » = salariés payants)
-        submit: { message: checkoutMessage(product, interval, employees) },
+        submit: { message: checkoutMessage(product, interval, employees, sites) },
         terms_of_service_acceptance: { message: cgvCheckboxText(FRONTEND_URL) },
       },
       // Version des CGV affichée sur la case, relue par le webhook

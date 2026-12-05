@@ -2,6 +2,7 @@ const db = require('../config/db');
 const {
   SITE_COLORS, MAX_SITES, listSites, findSite, isMultiSiteEnabled,
 } = require('../services/sites.service');
+const { syncSubscriptionQuantity } = require('../services/billing.service');
 
 // ─────────────────────────────────────────────
 // MAGASINS (multi-magasins, 5 déc. 2026) — Paramètres → Magasins
@@ -83,6 +84,8 @@ const createSite = async (req, res) => {
     [companyId, name, address ?? null, siret ?? null, color ?? autoColor,
       openDays ?? main?.open_days ?? '1111100', managerId ?? null, sites.length]
   );
+  // Plafond de 79 € HT par magasin : abonnement Stripe réaligné
+  await syncSubscriptionQuantity(companyId);
   await sendSites(res, companyId, 201);
 };
 
@@ -152,6 +155,7 @@ const deleteSite = async (req, res) => {
     return res.status(409).json({ message: 'Ce magasin a des créneaux dans le planning : il ne peut pas être supprimé.' });
   }
   await db.query('DELETE FROM sites WHERE id = $1 AND company_id = $2', [site.id, companyId]);
+  await syncSubscriptionQuantity(companyId);
   await sendSites(res, companyId);
 };
 
