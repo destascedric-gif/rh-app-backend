@@ -110,7 +110,8 @@ const getStats = async (req, res) => {
       // Activité : dernière trace connue dans le planning, les congés, le
       // pointage ou l'équipe (le journal des actions viendra s'y ajouter)
       db.query(
-        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled,
+        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+                GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
                 (SELECT count(*) FROM users u
                    WHERE u.company_id = c.id AND u.role = 'employee' AND u.is_active)::int AS employees,
@@ -285,7 +286,8 @@ const getCompany = async (req, res) => {
 
   try {
     const company = (await db.query(
-      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled,
+      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+              GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.stripe_ai_subscription_id IS NOT NULL AS ai_billed_via_stripe,
               c.last_active_at, c.deletion_notice_at, c.deletion_reminder_at, c.deletion_planned_at,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
@@ -400,6 +402,32 @@ const setCompanyPayroll = async (req, res) => {
   }
 };
 
+// PATCH /api/owner/companies/:id/multi-site  { enabled: true|false } —
+// interrupteur « Magasins » de la fiche entreprise (5 déc. 2026) : la
+// gestion de plusieurs magasins est réservée au début aux entreprises que
+// Cédric active. Couper n'efface rien : les magasins déjà créés restent en
+// base (seul l'ajout d'un nouveau magasin est refusé).
+const setCompanyMultiSite = async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(404).json({ message: 'Entreprise introuvable.' });
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ message: 'Valeur invalide.' });
+
+  try {
+    const result = await db.query(
+      `UPDATE company c
+       SET multi_site_enabled = $3
+       WHERE c.id = $2 AND ${REAL_COMPANY}
+       RETURNING multi_site_enabled`,
+      [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
+    );
+    if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
 // DELETE /api/owner/companies/:id  { confirmName } — fermeture du compte à
 // la demande du client (CGU art. 11, DPA art. 9 : données effacées au plus
 // tard 90 jours après la fermeture ; 4 déc. 2026). Suppression immédiate et
@@ -497,5 +525,5 @@ const getVisits = async (req, res) => {
 };
 
 module.exports = {
-  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
+  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, setCompanyMultiSite, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
 };

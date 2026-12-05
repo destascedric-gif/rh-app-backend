@@ -124,6 +124,8 @@ const fillDatabase = async () => {
     await c2.query("UPDATE company SET ai_planning_enabled = TRUE WHERE name LIKE '%(démo)'");
     // Paie sur demande (2 déc. 2026) : la démo garde la paie
     await c2.query("UPDATE company SET payroll_enabled = TRUE WHERE name LIKE '%(démo)'");
+    // Multi-magasins (5 déc. 2026) : la démo a la fonction (choix de Cédric)
+    await c2.query("UPDATE company SET multi_site_enabled = TRUE WHERE name LIKE '%(démo)'");
     // Propriétaire d'essai : mot de passe d'essai propre à cette base locale
     // (jamais celui du vrai pilotage), pour tester la page de pilotage
     const hash = await require('bcryptjs').hash(OWNER_TEST_PASSWORD, 12);

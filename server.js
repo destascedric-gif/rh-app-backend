@@ -21,6 +21,7 @@ const { startHealthHistory } = require('./src/services/healthHistory.service');
 const presenceRulesRoutes = require('./src/routes/presenceRules.routes');
 const aiPlanningRoutes = require('./src/routes/aiPlanning.routes');
 const meetingsRoutes = require('./src/routes/meetings.routes');
+const sitesRoutes    = require('./src/routes/sites.routes');
 const ownerRoutes    = require('./src/routes/owner.routes');
 const { activityMiddleware, startActivityPurge } = require('./src/services/activityLog.service');
 const { startRetention } = require('./src/services/retention.service');
@@ -82,6 +83,7 @@ app.use('/api/contact', contactRoutes);
 app.use('/api/presence-rules', presenceRulesRoutes);
 app.use('/api/ai-planning', aiPlanningRoutes);
 app.use('/api/meetings',  meetingsRoutes);
+app.use('/api/sites',     sitesRoutes);
 app.use('/api/owner',     ownerRoutes);
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));

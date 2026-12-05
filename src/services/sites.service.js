@@ -1,0 +1,84 @@
+const db = require('../config/db');
+
+// ─────────────────────────────────────────────
+// MAGASINS (multi-magasins, 5 déc. 2026)
+// site_id NULL = magasin principal de l'entreprise (voir sites.schema.sql).
+// ─────────────────────────────────────────────
+
+// Couleurs proposées aux magasins : distinctes de celles des horaires types
+// (bleu, ambre, vert, violet) pour ne pas confondre magasin et créneau.
+const SITE_COLORS = ['#0E8A8A', '#C2416B', '#6B7A2F', '#5B5BD6', '#8C6A4F', '#D9603B'];
+
+const MAX_SITES = 20;
+
+// Crée le magasin principal s'il manque (entreprise inscrite après la mise en
+// place des magasins). Sans effet s'il existe déjà.
+const ensureMainSite = async (companyId, client = db) => {
+  await client.query(
+    `INSERT INTO sites (company_id, name, address, siret, color, is_main)
+     SELECT c.id,
+            LEFT(COALESCE(NULLIF(TRIM(c.city), ''), c.name), 60),
+            NULLIF(CONCAT_WS(', ', NULLIF(TRIM(c.address), ''),
+                             NULLIF(TRIM(CONCAT_WS(' ', c.postal_code, c.city)), '')), ''),
+            c.siret, $2, TRUE
+     FROM company c
+     WHERE c.id = $1
+       AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.company_id = c.id AND s.is_main)
+     ON CONFLICT DO NOTHING`,
+    [companyId, SITE_COLORS[0]]
+  );
+};
+
+// Magasins de l'entreprise, le principal d'abord. Jours d'ouverture du
+// principal = ceux de l'entreprise. Pour chacun : salariés actifs rattachés
+// (magasin principal du salarié) et salariés qui peuvent y venir en renfort.
+const listSites = async (companyId) => {
+  await ensureMainSite(companyId);
+  const { rows } = await db.query(
+    `WITH main AS (SELECT id FROM sites WHERE company_id = $1 AND is_main)
+     SELECT s.id, s.name, s.address, s.siret, s.color, s.is_main, s.position,
+            COALESCE(s.open_days, c.open_days) AS open_days,
+            s.manager_id,
+            NULLIF(TRIM(CONCAT_WS(' ', m.first_name, m.last_name)), '') AS manager_name,
+            (SELECT COUNT(*)::int FROM users u
+              WHERE u.company_id = $1 AND u.role = 'employee' AND u.is_active
+                AND COALESCE(u.site_id, (SELECT id FROM main)) = s.id) AS employee_count,
+            (SELECT COUNT(*)::int FROM user_sites us JOIN users u ON u.id = us.user_id
+              WHERE us.site_id = s.id AND u.is_active) AS backup_count
+     FROM sites s
+     JOIN company c ON c.id = s.company_id
+     LEFT JOIN users m ON m.id = s.manager_id
+     WHERE s.company_id = $1
+     ORDER BY s.is_main DESC, s.position, s.created_at`,
+    [companyId]
+  );
+  return rows;
+};
+
+// Id du magasin principal (le crée au besoin)
+const mainSiteId = async (companyId, client = db) => {
+  await ensureMainSite(companyId, client);
+  return (await client.query(
+    'SELECT id FROM sites WHERE company_id = $1 AND is_main', [companyId]
+  )).rows[0]?.id ?? null;
+};
+
+// Le magasin appartient-il à l'entreprise ? Renvoie sa ligne ou null.
+const findSite = async (companyId, siteId, client = db) => {
+  if (!siteId) return null;
+  return (await client.query(
+    'SELECT id, is_main FROM sites WHERE id = $1 AND company_id = $2', [siteId, companyId]
+  )).rows[0] ?? null;
+};
+
+// Valeur à enregistrer dans une colonne site_id : NULL pour le magasin
+// principal (règle de lecture de sites.schema.sql), l'id sinon.
+const storedSiteId = (site) => (site && !site.is_main ? site.id : null);
+
+const isMultiSiteEnabled = async (companyId) => Boolean((await db.query(
+  'SELECT multi_site_enabled FROM company WHERE id = $1', [companyId]
+)).rows[0]?.multi_site_enabled);
+
+module.exports = {
+  SITE_COLORS, MAX_SITES, ensureMainSite, listSites, mainSiteId, findSite, storedSiteId, isMultiSiteEnabled,
+};

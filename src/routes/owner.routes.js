@@ -21,6 +21,7 @@ router.get('/companies/:id', auth, isOwner, ctrl.getCompany);
 router.patch('/companies/:id/ai', auth, isOwner, ctrl.setCompanyAi);
 // Interrupteur « Paie » d'une entreprise (paie sur demande, 2 déc. 2026)
 router.patch('/companies/:id/payroll', auth, isOwner, ctrl.setCompanyPayroll);
+router.patch('/companies/:id/multi-site', auth, isOwner, ctrl.setCompanyMultiSite);
 // Fermeture du compte à la demande du client : suppression définitive (4 déc. 2026)
 router.delete('/companies/:id', auth, isOwner, ctrl.removeCompany);
 // Intelligence artificielle (dépenses, crédit estimé) et visites du site
