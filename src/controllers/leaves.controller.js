@@ -177,6 +177,28 @@ const submitRequest = async (req, res) => {
       emailSent = false;
     }
 
+    // Responsable du magasin du salarié (multi-magasins, 5 déc. 2026) : c'est
+    // lui qui valide, il est prévenu aussi (sauf pour sa propre demande)
+    try {
+      const manager = (await db.query(
+        `SELECT m.email FROM users u
+         JOIN company c ON c.id = u.company_id AND c.multi_site_enabled
+         JOIN sites s ON s.id = ${homeSql('u')}
+         JOIN users m ON m.id = s.manager_id AND m.is_active AND m.id <> u.id
+         WHERE u.id = $1`,
+        [userId]
+      )).rows[0];
+      if (manager && manager.email !== user.admin_email) {
+        await sendLeaveRequestToAdmin({
+          adminEmail:   manager.email,
+          employeeName: `${user.first_name} ${user.last_name}`,
+          leaveType, startDate, endDate, workingDays, reason,
+        });
+      }
+    } catch (mailErr) {
+      console.error('Erreur email responsable:', mailErr.message);
+    }
+
     res.status(201).json({ message: 'Demande envoyée.', requestId, workingDays, emailSent, balanceWarning });
   } catch (err) {
     console.error(err);
