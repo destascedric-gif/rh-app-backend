@@ -74,6 +74,7 @@ const ACTION_LABELS = {
   'PUT /api/clock/settings': 'a modifié les alertes du pointage',
   'POST /api/clock/sites/:siteId/renew': 'a changé le QR code de pointage d\'un magasin',
   'PATCH /api/clock/alerts/:timesheetId/seen': null,
+  'POST /api/clock/alerts/:timesheetId/adjust': 'a mis le planning à l\'heure pointée',
   EMAIL: 'e-mail envoyé',
 };
 

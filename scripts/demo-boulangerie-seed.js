@@ -308,8 +308,9 @@ const main = async () => {
 
   // ── Pointages par QR code des 2 dernières semaines (6 déc. 2026) ──
   // Chacun scanne l'affiche de son magasin en arrivant et en partant, à
-  // quelques minutes de l'heure prévue (pas d'alerte). Quatre écarts récents
-  // pour le tableau de bord : Sarah en retard, Léa partie en avance, Julien
+  // quelques minutes de l'heure prévue (pas d'alerte). Cinq écarts récents
+  // pour le tableau de bord : Sarah en retard, Léa partie en avance, Thomas
+  // resté 35 min de plus (bouton « Mettre à l'heure pointée »), Julien
   // qui a oublié de pointer son départ, Mehdi venu un jour de repos. Camille
   // a oublié de scanner : sa dernière journée est saisie à la main, en
   // attente du gérant.
@@ -354,6 +355,7 @@ const main = async () => {
       let outAt = end + LEAVE[i % LEAVE.length];
       if (who === 'Sarah' && isLast) inAt = start + 24;
       if (who === 'Léa' && isLast) outAt = end - 40;
+      if (who === 'Thomas' && isLast) outAt = end + 35;
       await scanAt(who, date, inAt, 'arrivée', siteId);
       if (!(who === 'Julien' && isLast)) await scanAt(who, date, outAt, 'départ', siteId);
       await rebuildDay(db, { userId: ids[who], companyId, day: iso(date) });

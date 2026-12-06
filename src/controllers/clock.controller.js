@@ -169,4 +169,23 @@ const seen = async (req, res) => {
   }
 };
 
-module.exports = { scan, undo, getSettings, updateSettings, renew, poster, alerts, seen };
+// GET  /api/clock/alerts/:timesheetId/adjust  — aperçu (fenêtre de confirmation)
+// POST /api/clock/alerts/:timesheetId/adjust  — met le planning à l'heure pointée
+// (gérant ou responsable du magasin)
+const adjust = async (req, res) => {
+  const { timesheetId } = req.params;
+  if (!UUID_RE.test(timesheetId)) return res.status(404).json({ message: 'Pointage introuvable.' });
+  try {
+    res.json(await clock.adjustToClock({
+      companyId: req.user.companyId,
+      scopeSiteId: req.scopeSiteId ?? null,
+      managerId: req.user.id,
+      timesheetId,
+      apply: req.method === 'POST',
+    }));
+  } catch (err) {
+    fail(res, err);
+  }
+};
+
+module.exports = { scan, undo, getSettings, updateSettings, renew, poster, alerts, seen, adjust };

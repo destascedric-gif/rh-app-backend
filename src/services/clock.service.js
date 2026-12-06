@@ -1,7 +1,8 @@
 const crypto = require('crypto');
 const db = require('../config/db');
-const { listSites } = require('./sites.service');
-const { homeSql } = require('./siteScope.service');
+const { listSites, storedSiteId } = require('./sites.service');
+const { homeSql, userScope, canTouchShift, NOT_YOURS } = require('./siteScope.service');
+const { recomputeUsedLeave } = require('./leaveBalance.service');
 
 // ─────────────────────────────────────────────────────────────
 // POINTAGE PAR QR CODE EN BOUTIQUE (6 déc. 2026, demande de Cédric)
@@ -19,7 +20,10 @@ const DUPLICATE_SECONDS = 120;
 // Un scan peut être annulé par le salarié pendant 5 minutes
 const UNDO_SECONDS = 300;
 
-const ALERT_CASES = ['late', 'early', 'missing_out', 'unplanned'];
+// Ordre d'affichage. early_in et late_out ajoutés le 6 déc. (bouton « Mettre
+// le planning à l'heure pointée ») : sans eux, un salarié resté plus tard
+// n'était jamais signalé.
+const ALERT_CASES = ['late', 'early_in', 'early', 'late_out', 'missing_out', 'unplanned'];
 const ALERT_MINUTES = [5, 10, 15, 30, 60];
 
 // Code du QR : 16 caractères au hasard (96 bits), impossible à deviner
@@ -271,9 +275,33 @@ const undo = async (user, eventId) => {
 
 const CASE_LABELS = {
   late: 'Arrivée en retard',
+  early_in: 'Arrivée en avance',
   early: 'Départ en avance',
+  late_out: 'Départ après l\'heure prévue',
   missing_out: 'Départ non pointé',
   unplanned: 'Pas prévu au planning',
+};
+
+// Écarts d'une journée pointée face à son créneau de travail, parmi les cas
+// choisis par le gérant (r : clock_in, clock_out, planned_start, planned_end,
+// date ; cfg : minutes, cases, today)
+const findCases = (r, cfg) => {
+  const m = cfg.minutes;
+  const found = [];
+  const planned = r.planned_start && r.planned_end;
+  if (planned && r.clock_in) {
+    const d = toMin(r.clock_in) - toMin(r.planned_start);
+    if (d > m) found.push({ key: 'late', minutes: d });
+    if (-d > m) found.push({ key: 'early_in', minutes: -d });
+  }
+  if (planned && r.clock_out) {
+    const d = toMin(r.planned_end) - toMin(r.clock_out);
+    if (d > m) found.push({ key: 'early', minutes: d });
+    if (-d > m) found.push({ key: 'late_out', minutes: -d });
+  }
+  if (!r.clock_out && r.date < cfg.today) found.push({ key: 'missing_out' });
+  if (!planned) found.push({ key: 'unplanned' });
+  return found.filter((f) => cfg.cases.includes(f.key));
 };
 
 // Écarts des 31 derniers jours, pas encore vus. scopeSiteId : responsable
@@ -305,21 +333,10 @@ const listAlerts = async ({ companyId, scopeSiteId = null, managerId = null }) =
     [companyId, scopeSiteId, managerId]
   );
 
-  const m = cfg.minutes;
   const alerts = [];
   for (const r of rows) {
-    const found = [];
-    const planned = r.planned_start && r.planned_end;
-    if (planned && r.clock_in && toMin(r.clock_in) - toMin(r.planned_start) > m) {
-      found.push({ key: 'late', minutes: toMin(r.clock_in) - toMin(r.planned_start) });
-    }
-    if (planned && r.clock_out && toMin(r.planned_end) - toMin(r.clock_out) > m) {
-      found.push({ key: 'early', minutes: toMin(r.planned_end) - toMin(r.clock_out) });
-    }
-    if (!r.clock_out && r.date < cfg.today) found.push({ key: 'missing_out' });
-    if (!planned) found.push({ key: 'unplanned' });
-    const shown = found
-      .filter((f) => cfg.cases.includes(f.key) && !(r.alerts_seen || []).includes(f.key))
+    const shown = findCases(r, cfg)
+      .filter((f) => !(r.alerts_seen || []).includes(f.key))
       .map((f) => ({ ...f, label: CASE_LABELS[f.key] }));
     if (shown.length) {
       const { alerts_seen: _seen, ...rest } = r;
@@ -345,7 +362,172 @@ const markSeen = async ({ companyId, scopeSiteId = null, managerId = null, times
   return r.rows.length > 0;
 };
 
+// ── « Mettre le planning à l'heure pointée » (6 déc. 2026, demande de Cédric)
+// Le pointage reste un contrôle : c'est le gérant (ou le responsable du
+// magasin) qui décide, écart par écart, de recopier l'heure pointée dans le
+// planning (donc dans les heures payées). Début du créneau = arrivée pointée
+// si l'arrivée est signalée (retard, arrivée en avance) ; fin = départ pointé
+// si le départ l'est (départ en avance, après l'heure prévue). Jour sans
+// créneau de travail : un créneau aux heures pointées (avec les pauses
+// scannées quand la pause se scanne), à la place d'un repos, jamais d'un
+// congé ou d'une absence. apply = false : aperçu pour la fenêtre de
+// confirmation, rien n'est écrit.
+const hm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const netMinutes = (start, end, breaks) => end - start - breaks.reduce((n, [b0, b1]) => n + (b1 - b0), 0);
+
+const adjustToClock = async ({ companyId, scopeSiteId = null, managerId = null, timesheetId, apply = false }) => {
+  const cfg = (await db.query(
+    `SELECT clock_alert_minutes AS minutes, clock_alert_cases AS cases, clock_pause_scan,
+            to_char(${PARIS_NOW}::date, 'YYYY-MM-DD') AS today
+     FROM company WHERE id = $1`, [companyId]
+  )).rows[0];
+  const r = (await db.query(
+    `SELECT t.id, t.user_id, to_char(t.date, 'YYYY-MM-DD') AS date, t.site_id,
+            to_char(t.clock_in, 'HH24:MI') AS clock_in, to_char(t.clock_out, 'HH24:MI') AS clock_out,
+            u.first_name, u.first_name || ' ' || u.last_name AS employee_name,
+            s.id AS shift_id, COALESCE(s.type, 'travail') AS shift_type,
+            to_char(s.start_time, 'HH24:MI') AS shift_start, to_char(s.end_time, 'HH24:MI') AS shift_end
+     FROM timesheets t
+     JOIN users u ON u.id = t.user_id
+     LEFT JOIN shifts s ON s.user_id = t.user_id AND s.date = t.date
+     WHERE t.id = $1 AND t.company_id = $2 AND t.source = 'qr'
+       AND ($3::uuid IS NULL OR (COALESCE(t.site_id, ${homeSql('u')}) = $3::uuid AND u.id <> $4))`,
+    [timesheetId, companyId, scopeSiteId, managerId]
+  )).rows[0];
+  if (!r) throw new ClockError(404, 'unknown', 'Pointage introuvable.');
+
+  const work = r.shift_id && r.shift_type === 'travail';
+  const keys = findCases({
+    ...r, planned_start: work ? r.shift_start : null, planned_end: work ? r.shift_end : null,
+  }, cfg).map((c) => c.key);
+  const base = { employee_name: r.employee_name, first_name: r.first_name, date: r.date };
+
+  if (work) {
+    const moveStart = keys.includes('late') || keys.includes('early_in');
+    const moveEnd = keys.includes('early') || keys.includes('late_out');
+    if (!moveStart && !moveEnd) {
+      throw new ClockError(409, 'nothing', 'Rien à ajuster : le planning correspond déjà au pointage.');
+    }
+    if (scopeSiteId && !(await canTouchShift(companyId, scopeSiteId, r.shift_id))) {
+      throw new ClockError(403, 'not_yours', NOT_YOURS);
+    }
+    const start = toMin(r.shift_start);
+    const end = toMin(r.shift_end);
+    const newStart = moveStart ? toMin(r.clock_in) : start;
+    const newEnd = moveEnd ? toMin(r.clock_out) : end;
+    if (newStart >= newEnd) throw new ClockError(409, 'order', 'Heures pointées incohérentes : modifiez le planning à la main.');
+    const breaks = (await db.query(
+      `SELECT (EXTRACT(EPOCH FROM start_time) / 60)::int AS b0, (EXTRACT(EPOCH FROM end_time) / 60)::int AS b1, label
+       FROM shift_breaks WHERE shift_id = $1 ORDER BY start_time`, [r.shift_id]
+    )).rows;
+    // Pauses en dehors des nouveaux horaires : retirées ; à cheval : on ne
+    // devine pas, le gérant modifie à la main
+    const kept = breaks.filter((b) => b.b1 > newStart && b.b0 < newEnd);
+    if (kept.some((b) => b.b0 < newStart || b.b1 > newEnd)) {
+      throw new ClockError(409, 'break', "L'heure pointée tombe pendant une pause : modifiez le planning à la main.");
+    }
+    const preview = {
+      ...base,
+      kind: 'update',
+      changed: { start: moveStart, end: moveEnd },
+      before: { start: r.shift_start, end: r.shift_end, minutes: netMinutes(start, end, breaks.map((b) => [b.b0, b.b1])) },
+      after: { start: hm(newStart), end: hm(newEnd), minutes: netMinutes(newStart, newEnd, kept.map((b) => [b.b0, b.b1])) },
+      removed_breaks: breaks.length - kept.length,
+    };
+    if (!apply) return preview;
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'UPDATE shifts SET start_time = $1, end_time = $2, updated_at = NOW() WHERE id = $3 AND company_id = $4',
+        [preview.after.start, preview.after.end, r.shift_id, companyId]
+      );
+      if (kept.length !== breaks.length) {
+        await client.query('DELETE FROM shift_breaks WHERE shift_id = $1', [r.shift_id]);
+        for (const b of kept) {
+          await client.query('INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES ($1, $2, $3, $4)',
+            [r.shift_id, hm(b.b0), hm(b.b1), b.label ?? 'Pause']);
+        }
+      }
+      await rebuildDay(client, { userId: r.user_id, companyId, day: r.date });
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    return preview;
+  }
+
+  // Jour sans créneau de travail
+  if (!keys.includes('unplanned')) throw new ClockError(409, 'nothing', 'Rien à ajuster.');
+  if (!r.clock_out) throw new ClockError(409, 'missing_out', "Le départ n'est pas pointé : ajoutez le créneau à la main.");
+  if (r.shift_id && r.shift_type !== 'repos') {
+    throw new ClockError(409, 'leave', `Ce jour est ${r.shift_type === 'conge' ? 'un congé' : 'une absence'} au planning : modifiez-le à la main.`);
+  }
+  if (scopeSiteId) {
+    const scope = await userScope(companyId, scopeSiteId, r.user_id);
+    if (!scope?.visible || r.site_id !== scopeSiteId || (r.shift_id && !scope.home)) {
+      throw new ClockError(403, 'not_yours', NOT_YOURS);
+    }
+  }
+  const start = toMin(r.clock_in);
+  const end = toMin(r.clock_out);
+  if (start >= end) throw new ClockError(409, 'order', 'Heures pointées incohérentes : ajoutez le créneau à la main.');
+  // Pauses scannées (réglage « la pause se scanne ») : départ → retour suivant
+  const breaks = [];
+  if (cfg.clock_pause_scan) {
+    const ev = await dayEvents(db, r.user_id, r.date);
+    for (let i = 1; i + 1 < ev.length; i += 2) {
+      const b0 = toMin(ev[i].hm);
+      const b1 = toMin(ev[i + 1].hm);
+      if (b1 > b0) breaks.push([b0, b1]);
+    }
+  }
+  const preview = {
+    ...base,
+    kind: 'create',
+    replaces_rest: Boolean(r.shift_id),
+    before: null,
+    after: { start: hm(start), end: hm(end), minutes: netMinutes(start, end, breaks) },
+    breaks: breaks.map(([b0, b1]) => ({ start: hm(b0), end: hm(b1) })),
+  };
+  if (!apply) return preview;
+  const site = r.site_id ? (await db.query('SELECT id, is_main FROM sites WHERE id = $1', [r.site_id])).rows[0] : null;
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const shift = (await client.query(
+      `INSERT INTO shifts (user_id, company_id, date, start_time, end_time, type, created_by, site_id)
+       VALUES ($1, $2, $3, $4, $5, 'travail', $6, $7)
+       ON CONFLICT (user_id, date) DO UPDATE SET start_time = $4, end_time = $5, type = 'travail',
+         note = NULL, site_id = $7, updated_at = NOW()
+       RETURNING id`,
+      [r.user_id, companyId, r.date, preview.after.start, preview.after.end, managerId, storedSiteId(site)]
+    )).rows[0];
+    await client.query('DELETE FROM shift_breaks WHERE shift_id = $1', [shift.id]);
+    for (const [b0, b1] of breaks) {
+      await client.query("INSERT INTO shift_breaks (shift_id, start_time, end_time, label) VALUES ($1, $2, $3, 'Pause')",
+        [shift.id, hm(b0), hm(b1)]);
+    }
+    await rebuildDay(client, { userId: r.user_id, companyId, day: r.date });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+  // Un repos remplacé peut changer le solde de congés (calculé sur le planning)
+  if (preview.replaces_rest) {
+    try { await recomputeUsedLeave(r.user_id, companyId, Number(r.date.slice(0, 4))); } catch (err) { console.error(err); }
+  }
+  return preview;
+};
+
 module.exports = {
   ALERT_CASES, ALERT_MINUTES, CASE_LABELS, ClockError,
   isQrClockEnabled, clockSites, renewCode, clockUrl, scan, undo, listAlerts, markSeen, summarize, rebuildDay,
+  adjustToClock,
 };

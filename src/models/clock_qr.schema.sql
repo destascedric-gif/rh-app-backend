@@ -21,6 +21,7 @@ ALTER TABLE company
 --   early       départ avant l'heure prévue
 --   missing_out départ pas pointé (vu le lendemain)
 --   unplanned   pointage un jour sans créneau de travail au planning
+-- (+ early_in et late_out depuis le 6 déc. : voir clock_qr_2.schema.sql)
 ALTER TABLE company
   ADD COLUMN IF NOT EXISTS clock_alert_minutes SMALLINT NOT NULL DEFAULT 15
     CHECK (clock_alert_minutes BETWEEN 1 AND 240),

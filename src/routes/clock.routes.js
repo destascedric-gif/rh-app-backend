@@ -44,5 +44,8 @@ router.get  ('/sites/:siteId/poster', isAdmin, requireQrClock, ctrl.poster);
 // Liste vide (pas d'erreur) quand la fonction est coupée : la cloche la lit sur chaque page
 router.get  ('/alerts', isAdminOrManager, ctrl.alerts);
 router.patch('/alerts/:timesheetId/seen', isAdminOrManager, requireQrClock, ctrl.seen);
+// « Mettre le planning à l'heure pointée » : aperçu puis application
+router.get  ('/alerts/:timesheetId/adjust', isAdminOrManager, requireQrClock, ctrl.adjust);
+router.post ('/alerts/:timesheetId/adjust', isAdminOrManager, requireQrClock, ctrl.adjust);
 
 module.exports = router;
