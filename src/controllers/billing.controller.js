@@ -36,7 +36,7 @@ const getBilling = async (req, res) => {
     const result = await db.query(
       `SELECT plan, subscription_status, current_period_end, cancel_at_period_end, billing_interval,
               stripe_customer_id, stripe_ai_subscription_id, free_forever,
-              ai_planning_enabled, ai_option_requested_at, payroll_enabled,
+              ai_planning_enabled, ai_option_requested_at,
               created_at + make_interval(months => $2) AS trial_ends_at
        FROM company WHERE id = $1`,
       [companyId, PRICING.trialMonths]
@@ -65,8 +65,6 @@ const getBilling = async (req, res) => {
       aiOptionRequestedAt: company.ai_option_requested_at,
       aiBilledViaStripe:   Boolean(company.stripe_ai_subscription_id),
       aiGenerationsUsed:   company.ai_planning_enabled ? await countMonthGenerations(companyId) : 0,
-      // Paie sur demande (2 déc. 2026) : « Bulletins indicatifs (sur demande) » sinon
-      payrollEnabled:      company.payroll_enabled,
       billingEnabled:      billingConfigured,
       aiBillingEnabled:    aiBillingConfigured,
       // Compte de démonstration (montré aux prospects) : le paiement y est affiché mais désactivé

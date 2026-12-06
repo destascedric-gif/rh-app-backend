@@ -19,6 +19,7 @@ const db     = require('../src/config/db');
 const { DEMO_EMAIL_DOMAIN } = require('../src/config/mailer');
 const { toLocalDateString } = require('../src/utils/date');
 const { recomputeUsedLeave } = require('../src/services/leaveBalance.service');
+const { seedRecap } = require('./demo-recap');
 const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
 
 const ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
@@ -88,6 +89,7 @@ const wipeCompany = async (companyId) => {
   await db.query('DELETE FROM shifts WHERE company_id = $1', [companyId]);
   await db.query('DELETE FROM meetings WHERE company_id = $1', [companyId]);
   await db.query('DELETE FROM payslips WHERE company_id = $1', [companyId]);
+  await db.query('DELETE FROM payroll_recaps WHERE company_id = $1', [companyId]);
   await db.query("DELETE FROM users WHERE company_id = $1 AND role = 'employee'", [companyId]);
   await db.query('DELETE FROM shift_templates WHERE company_id = $1', [companyId]);
 };
@@ -298,6 +300,13 @@ const main = async () => {
   // ── Soldes de congés calculés à partir du planning ────
   const year = new Date().getFullYear();
   for (const id of Object.values(ids)) await recomputeUsedLeave(id, companyId, year);
+
+  // ── Récap de paie : expert-comptable inventé, une prime, un acompte ──
+  await seedRecap(db, companyId, adminId, [
+    { userId: ids.Mehdi, kind: 'prime', label: 'Prime de fin d\'année', amount: 150 },
+    { userId: ids.Mehdi, kind: 'acompte', amount: 200, note: 'versé le 15 du mois' },
+    { userId: ids.Camille, kind: 'remarque', note: 'Mutuelle : dispense à partir du mois prochain' },
+  ]);
 
   // ── Identifiants ───────────────────────────────────────
   if (password) {
