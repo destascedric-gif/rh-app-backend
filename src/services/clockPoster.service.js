@@ -58,7 +58,7 @@ const generateClockPoster = ({ companyName, siteName, url, createdOn, pauseScan 
   doc.font('Helvetica-Bold').fontSize(44).fillColor('#FFFFFF')
      .text('Pointez ici', M, 36, { width: W - 2 * M, align: 'center' });
   doc.font('Helvetica').fontSize(18).fillColor('#DCE3FA')
-     .text(pauseScan ? 'Arrivée, pause et départ' : 'Arrivée et départ', M, 92, { width: W - 2 * M, align: 'center' });
+     .text(pauseScan ? 'Entrée, pause et sortie' : 'Entrée et sortie', M, 92, { width: W - 2 * M, align: 'center' });
 
   // Entreprise et magasin
   const place = siteName ? `${companyName} - ${siteName}` : companyName;

@@ -36,16 +36,16 @@ const addDocumentSchema = z.object({
 // POST .../timesheets — création (date obligatoire)
 const timesheetSchema = z.object({
   date:         requiredString('La date'),
-  clockIn:      optionalTime('L\'heure d\'arrivée'),
-  clockOut:     optionalTime('L\'heure de départ'),
+  clockIn:      optionalTime('L\'heure d\'entrée'),
+  clockOut:     optionalTime('L\'heure de sortie'),
   breakMinutes: numberLike(),
   note:         optionalText(),
 });
 
 // PUT .../timesheets/:id — modification (la date ne change pas)
 const updateTimesheetSchema = z.object({
-  clockIn:      optionalTime('L\'heure d\'arrivée'),
-  clockOut:     optionalTime('L\'heure de départ'),
+  clockIn:      optionalTime('L\'heure d\'entrée'),
+  clockOut:     optionalTime('L\'heure de sortie'),
   breakMinutes: numberLike(),
   note:         optionalText(),
 });

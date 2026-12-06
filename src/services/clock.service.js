@@ -274,11 +274,11 @@ const undo = async (user, eventId) => {
 // ── Écarts avec le planning (alertes du gérant) ─────────────
 
 const CASE_LABELS = {
-  late: 'Arrivée en retard',
-  early_in: 'Arrivée en avance',
-  early: 'Départ en avance',
-  late_out: 'Départ après l\'heure prévue',
-  missing_out: 'Départ non pointé',
+  late: 'Entrée en retard',
+  early_in: 'Entrée en avance',
+  early: 'Sortie en avance',
+  late_out: 'Sortie après l\'heure prévue',
+  missing_out: 'Sortie non pointée',
   unplanned: 'Pas prévu au planning',
 };
 
@@ -462,7 +462,7 @@ const adjustToClock = async ({ companyId, scopeSiteId = null, managerId = null, 
 
   // Jour sans créneau de travail
   if (!keys.includes('unplanned')) throw new ClockError(409, 'nothing', 'Rien à ajuster.');
-  if (!r.clock_out) throw new ClockError(409, 'missing_out', "Le départ n'est pas pointé : ajoutez le créneau à la main.");
+  if (!r.clock_out) throw new ClockError(409, 'missing_out', "La sortie n'est pas pointée : ajoutez le créneau à la main.");
   if (r.shift_id && r.shift_type !== 'repos') {
     throw new ClockError(409, 'leave', `Ce jour est ${r.shift_type === 'conge' ? 'un congé' : 'une absence'} au planning : modifiez-le à la main.`);
   }
