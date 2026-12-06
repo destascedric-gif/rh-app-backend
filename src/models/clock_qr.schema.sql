@@ -29,11 +29,12 @@ ALTER TABLE company
 
 -- La pause se scanne-t-elle ? (choix du gérant, Paramètres → Pointage)
 --   FALSE (par défaut) : 2 scans par jour (arrivée, départ) ; la pause
---                        prévue au planning est retirée, même si le salarié
---                        a scanné en partant en pause
+--                        prévue au planning est déduite du temps pointé,
+--                        même si le salarié a scanné en partant en pause
 --   TRUE               : le salarié scanne aussi en partant en pause et en
---                        revenant ; la vraie pause est retenue (s'il oublie,
---                        celle du planning est retirée)
+--                        revenant ; la vraie pause est déduite (s'il oublie,
+--                        celle du planning)
+-- Le planning n'est jamais modifié : la pause est seulement lue.
 ALTER TABLE company
   ADD COLUMN IF NOT EXISTS clock_pause_scan BOOLEAN NOT NULL DEFAULT FALSE;
 
