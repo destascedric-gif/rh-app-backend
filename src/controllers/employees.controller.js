@@ -409,18 +409,22 @@ const computeTotalHours = (clockIn, clockOut, breakMinutes) => {
   return minutes > 0 ? parseFloat((minutes / 60).toFixed(2)) : 0;
 };
 
+// source (pointage par QR code, 6 déc. 2026) : saisie, qr ou corrigé ;
+// magasin du scan (nom, couleur) pour une ligne faite au QR
 const fetchTimesheets = async ({ userId, companyId, month, year }) => {
   let query = `
-    SELECT id, date, clock_in, clock_out, break_minutes, total_hours, note, status
-    FROM timesheets
-    WHERE user_id = $1 AND company_id = $2`;
+    SELECT t.id, t.date, t.clock_in, t.clock_out, t.break_minutes, t.total_hours, t.note, t.status,
+           t.source, st.name AS site_name, st.color AS site_color
+    FROM timesheets t
+    LEFT JOIN sites st ON st.id = t.site_id
+    WHERE t.user_id = $1 AND t.company_id = $2`;
   const params = [userId, companyId];
 
   if (month && year) {
-    query += ` AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4`;
+    query += ` AND EXTRACT(MONTH FROM t.date) = $3 AND EXTRACT(YEAR FROM t.date) = $4`;
     params.push(month, year);
   }
-  query += ' ORDER BY date DESC';
+  query += ' ORDER BY t.date DESC';
 
   const result = await db.query(query, params);
   return result.rows;
@@ -429,6 +433,9 @@ const fetchTimesheets = async ({ userId, companyId, month, year }) => {
 // Crée ou met à jour (upsert) l'entrée de pointage d'un jour donné.
 // status = 'validé' quand c'est l'admin qui saisit/corrige, 'en_attente'
 // quand c'est l'employé lui-même (doit être validé avant de compter).
+// Une ligne faite par les scans du QR code (6 déc. 2026) que le gérant
+// modifie devient « corrigé » ; l'employé ne peut pas la remplacer (voir
+// addMyTimesheet).
 const upsertTimesheet = async ({ userId, companyId, date, clockIn, clockOut, breakMinutes, note, status }) => {
   const totalHours = computeTotalHours(clockIn, clockOut, breakMinutes);
   const result = await db.query(
@@ -437,12 +444,23 @@ const upsertTimesheet = async ({ userId, companyId, date, clockIn, clockOut, bre
      ON CONFLICT (user_id, date) DO UPDATE SET
        clock_in = EXCLUDED.clock_in, clock_out = EXCLUDED.clock_out,
        break_minutes = EXCLUDED.break_minutes, total_hours = EXCLUDED.total_hours,
-       note = EXCLUDED.note, status = EXCLUDED.status
-     RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status`,
+       note = EXCLUDED.note, status = EXCLUDED.status,
+       source = CASE WHEN timesheets.source = 'saisie' THEN 'saisie' ELSE 'corrigé' END
+     RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status, source`,
     [userId, companyId, date, clockIn || null, clockOut || null, breakMinutes || 0, totalHours, note || null, status]
   );
   return result.rows[0];
 };
+
+// Pointage par QR code (6 déc. 2026) : une ligne faite par les scans (ou
+// corrigée ensuite par le gérant) ne se modifie pas par le salarié
+const QR_LOCKED = 'Ce jour a été pointé avec le QR code : demandez à votre responsable de le corriger.';
+const isQrLine = async ({ userId, companyId, date, timesheetId }) => (await db.query(
+  `SELECT 1 FROM timesheets
+   WHERE user_id = $1 AND company_id = $2 AND source <> 'saisie'
+     AND (($3::date IS NOT NULL AND date = $3::date) OR ($4::uuid IS NOT NULL AND id = $4::uuid))`,
+  [userId, companyId, date ?? null, timesheetId ?? null]
+)).rows.length > 0;
 
 // POST /api/employees/:id/timesheets (admin) — toujours validé d'emblée
 const addTimesheet = async (req, res) => {
@@ -475,9 +493,10 @@ const updateTimesheet = async (req, res) => {
 
   try {
     const result = await db.query(
-      `UPDATE timesheets SET clock_in = $1, clock_out = $2, break_minutes = $3, total_hours = $4, note = $5, status = 'validé'
+      `UPDATE timesheets SET clock_in = $1, clock_out = $2, break_minutes = $3, total_hours = $4, note = $5, status = 'validé',
+              source = CASE WHEN source = 'saisie' THEN 'saisie' ELSE 'corrigé' END
        WHERE id = $6 AND user_id = $7 AND company_id = $8
-       RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status`,
+       RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status, source`,
       [clockIn || null, clockOut || null, breakMinutes || 0, totalHours, note || null, timesheetId, id, companyId]
     );
     if (!result.rows[0]) return res.status(404).json({ message: 'Pointage introuvable.' });
@@ -558,6 +577,7 @@ const addMyTimesheet = async (req, res) => {
   const { date, clockIn, clockOut, breakMinutes, note } = req.body;
 
   try {
+    if (await isQrLine({ userId, companyId, date })) return res.status(409).json({ message: QR_LOCKED });
     const row = await upsertTimesheet({ userId, companyId, date, clockIn, clockOut, breakMinutes, note, status: 'en_attente' });
     res.status(201).json(row);
   } catch (err) {
@@ -574,9 +594,10 @@ const updateMyTimesheet = async (req, res) => {
   const totalHours = computeTotalHours(clockIn, clockOut, breakMinutes);
 
   try {
+    if (await isQrLine({ userId, companyId, timesheetId })) return res.status(409).json({ message: QR_LOCKED });
     const result = await db.query(
       `UPDATE timesheets SET clock_in = $1, clock_out = $2, break_minutes = $3, total_hours = $4, note = $5, status = 'en_attente'
-       WHERE id = $6 AND user_id = $7 AND company_id = $8
+       WHERE id = $6 AND user_id = $7 AND company_id = $8 AND source = 'saisie'
        RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status`,
       [clockIn || null, clockOut || null, breakMinutes || 0, totalHours, note || null, timesheetId, userId, companyId]
     );
@@ -594,8 +615,9 @@ const deleteMyTimesheet = async (req, res) => {
   const { timesheetId } = req.params;
 
   try {
+    if (await isQrLine({ userId, companyId, timesheetId })) return res.status(409).json({ message: QR_LOCKED });
     const result = await db.query(
-      'DELETE FROM timesheets WHERE id = $1 AND user_id = $2 AND company_id = $3 RETURNING id',
+      "DELETE FROM timesheets WHERE id = $1 AND user_id = $2 AND company_id = $3 AND source = 'saisie' RETURNING id",
       [timesheetId, userId, companyId]
     );
     if (result.rows.length === 0) return res.status(404).json({ message: 'Pointage introuvable.' });

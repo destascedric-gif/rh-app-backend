@@ -69,6 +69,11 @@ const ACTION_LABELS = {
   'POST /api/contact/': 'message envoyé depuis le formulaire de contact du site',
   'POST /api/week-templates/apply': 'a rempli une semaine (semaine type ou copie)',
   'POST /api/week-templates/clear': 'a vidé une semaine du planning',
+  'POST /api/clock/scan': 'a pointé avec le QR code',
+  'POST /api/clock/undo': 'a annulé un scan du QR code',
+  'PUT /api/clock/settings': 'a modifié les alertes du pointage',
+  'POST /api/clock/sites/:siteId/renew': 'a changé le QR code de pointage d\'un magasin',
+  'PATCH /api/clock/alerts/:timesheetId/seen': null,
   EMAIL: 'e-mail envoyé',
 };
 

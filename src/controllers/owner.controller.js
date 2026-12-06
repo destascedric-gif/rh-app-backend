@@ -111,7 +111,7 @@ const getStats = async (req, res) => {
       // Activité : dernière trace connue dans le planning, les congés, le
       // pointage ou l'équipe (le journal des actions viendra s'y ajouter)
       db.query(
-        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled, c.qr_clock_enabled,
                 GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
                 (SELECT count(*) FROM users u
@@ -287,7 +287,7 @@ const getCompany = async (req, res) => {
 
   try {
     const company = (await db.query(
-      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled, c.qr_clock_enabled,
               GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.stripe_ai_subscription_id IS NOT NULL AS ai_billed_via_stripe,
               c.last_active_at, c.deletion_notice_at, c.deletion_reminder_at, c.deletion_planned_at,
@@ -431,6 +431,32 @@ const setCompanyMultiSite = async (req, res) => {
   }
 };
 
+// PATCH /api/owner/companies/:id/qr-clock  { enabled: true|false } —
+// interrupteur « Pointage QR » de la fiche entreprise (6 déc. 2026) : le
+// pointage par QR code imprimé est réservé au début aux entreprises que
+// Cédric active. Couper n'efface rien (scans et pointages gardés) ; les QR
+// déjà imprimés ne marchent plus tant que c'est coupé.
+const setCompanyQrClock = async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(404).json({ message: 'Entreprise introuvable.' });
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ message: 'Valeur invalide.' });
+
+  try {
+    const result = await db.query(
+      `UPDATE company c
+       SET qr_clock_enabled = $3
+       WHERE c.id = $2 AND ${REAL_COMPANY}
+       RETURNING qr_clock_enabled`,
+      [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
+    );
+    if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
 // DELETE /api/owner/companies/:id  { confirmName } — fermeture du compte à
 // la demande du client (CGU art. 11, DPA art. 9 : données effacées au plus
 // tard 90 jours après la fermeture ; 4 déc. 2026). Suppression immédiate et
@@ -528,5 +554,5 @@ const getVisits = async (req, res) => {
 };
 
 module.exports = {
-  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, setCompanyMultiSite, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
+  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, setCompanyMultiSite, setCompanyQrClock, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
 };
