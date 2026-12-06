@@ -18,7 +18,7 @@
 //   boulangerie.camille@… vendeuse de Combs, en renfort à Lieusaint
 //
 // Réglages posés directement (le pilotage ne les change pas pour une démo) :
-// multi-magasins, paie et option IA activés.
+// multi-magasins, paie, option IA et pointage par QR code activés.
 require('dotenv').config();
 const db = require('../src/config/db');
 const { DEMO_EMAIL_DOMAIN } = require('../src/config/mailer');
@@ -26,6 +26,7 @@ const { toLocalDateString } = require('../src/utils/date');
 const { recomputeUsedLeave } = require('../src/services/leaveBalance.service');
 const { seedRecap } = require('./demo-recap');
 const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
+const { clockSites, rebuildDay } = require('../src/services/clock.service');
 
 const PHARMACY_ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
 const ADMIN_EMAIL = `boulangerie${DEMO_EMAIL_DOMAIN}`;
@@ -92,6 +93,8 @@ const wipeCompany = async (companyId) => {
   // Même ordre que la démo pharmacie (références sans suppression en
   // cascade d'abord), puis ce qui est propre aux magasins.
   await db.query('DELETE FROM documents WHERE company_id = $1', [companyId]);
+  await db.query('DELETE FROM clock_events WHERE company_id = $1', [companyId]);
+  await db.query('DELETE FROM timesheets WHERE company_id = $1', [companyId]);
   await db.query('DELETE FROM leave_requests WHERE company_id = $1', [companyId]);
   await db.query('DELETE FROM shifts WHERE company_id = $1', [companyId]);
   await db.query('DELETE FROM meetings WHERE company_id = $1', [companyId]);
@@ -132,7 +135,9 @@ const main = async () => {
               team_schedule_visible = DEFAULT, open_days = $9,
               pentecost_monday_worked = DEFAULT,
               idcc = '0843', collective_agreement = 'Boulangerie-pâtisserie (entreprises artisanales)',
-              multi_site_enabled = TRUE, ai_planning_enabled = TRUE
+              multi_site_enabled = TRUE, ai_planning_enabled = TRUE,
+              qr_clock_enabled = TRUE, clock_alert_minutes = DEFAULT, clock_alert_cases = DEFAULT,
+              clock_pause_scan = DEFAULT
        WHERE id = $7`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
        companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
@@ -142,9 +147,9 @@ const main = async () => {
     companyId = (await db.query(
       `INSERT INTO company (name, address, postal_code, city, sector, siret, plan, leave_accrual_per_month,
                            idcc, collective_agreement, open_days,
-                           multi_site_enabled, ai_planning_enabled)
+                           multi_site_enabled, ai_planning_enabled, qr_clock_enabled)
        VALUES ($1, $2, $3, $4, $5, $6, 'pro', $7, '0843', 'Boulangerie-pâtisserie (entreprises artisanales)', $8,
-               TRUE, TRUE)
+               TRUE, TRUE, TRUE)
        RETURNING id`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
        DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
@@ -302,28 +307,69 @@ const main = async () => {
     }
   }
 
-  // ── Pointages des 2 dernières semaines ─────────────────
-  // Camille (un jour sur deux à Lieusaint le lundi et le samedi), Léa
-  // (Lieusaint) et Sarah (Combs). Départ parfois quelques minutes après
-  // l'heure prévue. Le dernier pointage de chacune reste à valider.
-  for (const who of ['Camille', 'Léa', 'Sarah']) {
-    const shifts = (await db.query(
-      `SELECT date, start_time, end_time FROM shifts
-       WHERE user_id = $1 AND type = 'travail' AND date >= $2 AND date < $3 ORDER BY date`,
-      [ids[who], iso(addDays(thisMonday, -14)), iso(new Date())]
-    )).rows;
+  // ── Pointages par QR code des 2 dernières semaines (6 déc. 2026) ──
+  // Chacun scanne l'affiche de son magasin en arrivant et en partant, à
+  // quelques minutes de l'heure prévue (pas d'alerte). Quatre écarts récents
+  // pour le tableau de bord : Sarah en retard, Léa partie en avance, Julien
+  // qui a oublié de pointer son départ, Mehdi venu un jour de repos. Camille
+  // a oublié de scanner : sa dernière journée est saisie à la main, en
+  // attente du gérant.
+  const qrSites = await clockSites(companyId);
+  const siteIdOf = (shiftSiteId) => shiftSiteId ?? qrSites.find((x) => x.is_main).id;
+  const atParis = (date, min) => `${iso(date)} ${hhmm(min)}`;
+  const scanAt = async (who, date, min, kind, siteId) => db.query(
+    `INSERT INTO clock_events (company_id, user_id, site_id, day, at, kind, created_at)
+     VALUES ($1, $2, $3, $4, ($5::timestamp AT TIME ZONE 'Europe/Paris'), $6, ($5::timestamp AT TIME ZONE 'Europe/Paris'))`,
+    [companyId, ids[who], siteId, iso(date), atParis(date, min), kind]
+  );
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  const since = addDays(today, -14);
+  const shiftsOf = async (who) => (await db.query(
+    `SELECT date, start_time, end_time, site_id FROM shifts
+     WHERE user_id = $1 AND type = 'travail' AND date >= $2 AND date < $3 ORDER BY date`,
+    [ids[who], iso(since), iso(today)]
+  )).rows;
+  const sameDay = (a, b) => iso(a) === iso(b);
+  const ARRIVE = [-4, -2, 1, -6, 0, 3, -1, -3];
+  const LEAVE = [2, 6, 0, 11, 4, 1, 8, 3];
+  for (const p of TEAM) {
+    const who = p.first;
+    const shifts = await shiftsOf(who);
+    const last = shifts[shifts.length - 1];
     for (const [i, s] of shifts.entries()) {
-      const slot = Object.values(SLOTS).find((x) => s.start_time.startsWith(x.start));
-      const brk = slot ? breakMinutes(slot) : 0;
+      const date = new Date(s.date);
+      const siteId = siteIdOf(s.site_id);
       const start = toMin(s.start_time.slice(0, 5));
-      const end = toMin(s.end_time.slice(0, 5)) + [0, 5, 0, 10, 0, 15][i % 6];
-      await db.query(
-        `INSERT INTO timesheets (user_id, company_id, date, clock_in, clock_out, break_minutes, total_hours, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [ids[who], companyId, toLocalDateString(s.date), hhmm(start), hhmm(end), brk,
-         Math.round(((end - start - brk) / 60) * 100) / 100,
-         i === shifts.length - 1 ? 'en_attente' : 'validé']
-      );
+      const end = toMin(s.end_time.slice(0, 5));
+      const isLast = s === last;
+      if (who === 'Camille' && isLast) {
+        await db.query(
+          `INSERT INTO timesheets (user_id, company_id, date, clock_in, clock_out, break_minutes, total_hours, note, status)
+           VALUES ($1,$2,$3,$4,$5,30,$6,'Téléphone déchargé','en_attente')`,
+          [ids[who], companyId, iso(date), hhmm(start), hhmm(end), Math.round(((end - start - 30) / 60) * 100) / 100]
+        );
+        continue;
+      }
+      let inAt = start + ARRIVE[i % ARRIVE.length];
+      let outAt = end + LEAVE[i % LEAVE.length];
+      if (who === 'Sarah' && isLast) inAt = start + 24;
+      if (who === 'Léa' && isLast) outAt = end - 40;
+      await scanAt(who, date, inAt, 'arrivée', siteId);
+      if (!(who === 'Julien' && isLast)) await scanAt(who, date, outAt, 'départ', siteId);
+      await rebuildDay(db, { userId: ids[who], companyId, day: iso(date) });
+    }
+    // Mehdi, un jour de repos de la semaine passée : pointé sans créneau
+    if (who === 'Mehdi') {
+      const worked = new Set(shifts.map((s) => iso(new Date(s.date))));
+      for (let k = 2; k <= 7; k++) {
+        const date = addDays(today, -k);
+        if (worked.has(iso(date)) || date.getDay() === 1 || sameDay(date, today)) continue; // Combs fermé le lundi
+        await scanAt(who, date, toMin('06:02'), 'arrivée', siteIdOf(null));
+        await scanAt(who, date, toMin('11:31'), 'départ', siteIdOf(null));
+        await rebuildDay(db, { userId: ids[who], companyId, day: iso(date) });
+        break;
+      }
     }
   }
 
