@@ -25,8 +25,10 @@ const ALERT_MINUTES = [5, 10, 15, 30, 60];
 // Code du QR : 16 caractères au hasard (96 bits), impossible à deviner
 const newCode = () => crypto.randomBytes(12).toString('base64url');
 
-// Adresse imprimée dans le QR
-const clockUrl = (code) => `${(process.env.FRONTEND_URL || 'https://www.myorgaly.fr').replace(/\/$/, '')}/pointer/${code}`;
+// Adresse imprimée dans le QR (toujours www, comme l'agenda : évite une
+// redirection de myorgaly.fr vers www.myorgaly.fr au moment du scan)
+const clockUrl = (code) => `${(process.env.FRONTEND_URL || 'https://www.myorgaly.fr')
+  .replace(/\/+$/, '').replace('://myorgaly.fr', '://www.myorgaly.fr')}/pointer/${code}`;
 
 const isQrClockEnabled = async (companyId) => Boolean((await db.query(
   'SELECT qr_clock_enabled FROM company WHERE id = $1', [companyId]
