@@ -111,7 +111,7 @@ const getStats = async (req, res) => {
       // Activité : dernière trace connue dans le planning, les congés, le
       // pointage ou l'équipe (le journal des actions viendra s'y ajouter)
       db.query(
-        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+        `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.multi_site_enabled,
                 GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.created_at + make_interval(months => ${PRICING.trialMonths}) AS trial_ends_at,
                 (SELECT count(*) FROM users u
@@ -287,7 +287,7 @@ const getCompany = async (req, res) => {
 
   try {
     const company = (await db.query(
-      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.payroll_enabled, c.multi_site_enabled,
+      `SELECT c.id, c.name, c.created_at, c.plan, c.free_forever, c.ai_planning_enabled, c.ai_option_requested_at, c.multi_site_enabled,
               GREATEST((SELECT count(*) FROM sites st WHERE st.company_id = c.id), 1)::int AS sites,
               c.stripe_ai_subscription_id IS NOT NULL AS ai_billed_via_stripe,
               c.last_active_at, c.deletion_notice_at, c.deletion_reminder_at, c.deletion_planned_at,
@@ -301,7 +301,7 @@ const getCompany = async (req, res) => {
               (SELECT to_char(max(s.date), 'YYYY-MM-DD') FROM shifts s WHERE s.company_id = c.id AND COALESCE(s.type, 'travail') = 'travail') AS planning_until,
               (SELECT count(*) FROM leave_requests l WHERE l.company_id = c.id AND l.created_at >= NOW() - interval '30 days')::int AS leaves_30d,
               (SELECT count(*) FROM timesheets t WHERE t.company_id = c.id AND t.created_at >= NOW() - interval '30 days')::int AS timesheets_30d,
-              (SELECT count(*) FROM payslips p WHERE p.company_id = c.id AND p.created_at >= NOW() - interval '30 days')::int AS payslips_30d,
+              (SELECT count(*) FROM payroll_recaps pr WHERE pr.company_id = c.id AND pr.sent_at >= NOW() - interval '30 days' AND NOT pr.simulated)::int AS recaps_30d,
               (SELECT count(*) FROM meetings m WHERE m.company_id = c.id AND m.created_at >= NOW() - interval '30 days')::int AS meetings_30d,
               GREATEST(
                 (SELECT max(s.updated_at) FROM shifts s WHERE s.company_id = c.id),
@@ -368,31 +368,6 @@ const setCompanyAi = async (req, res) => {
            ai_option_requested_at = CASE WHEN $3 THEN c.ai_option_requested_at ELSE NULL END
        WHERE c.id = $2 AND ${REAL_COMPANY}
        RETURNING ai_planning_enabled, ai_option_requested_at`,
-      [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
-    );
-    if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
-    res.json(result.rows[0]);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Erreur serveur.' });
-  }
-};
-
-// PATCH /api/owner/companies/:id/payroll  { enabled: true|false } —
-// interrupteur « Paie » de la fiche entreprise (2 déc. 2026) : la paie est
-// cachée par défaut ; Cédric l'active lui-même après avoir prévenu le gérant
-// que les bulletins sont indicatifs. Couper n'efface aucun bulletin.
-const setCompanyPayroll = async (req, res) => {
-  const { id } = req.params;
-  if (!UUID_RE.test(id)) return res.status(404).json({ message: 'Entreprise introuvable.' });
-  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ message: 'Valeur invalide.' });
-
-  try {
-    const result = await db.query(
-      `UPDATE company c
-       SET payroll_enabled = $3
-       WHERE c.id = $2 AND ${REAL_COMPANY}
-       RETURNING payroll_enabled`,
       [DEMO_EMAIL_DOMAIN, id, req.body.enabled]
     );
     if (!result.rows[0]) return res.status(404).json({ message: 'Entreprise introuvable.' });
@@ -528,5 +503,5 @@ const getVisits = async (req, res) => {
 };
 
 module.exports = {
-  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyPayroll, setCompanyMultiSite, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
+  setupPassword, getStats, getActivity, getHealth, getHealthHistory, getCompany, setCompanyAi, setCompanyMultiSite, removeCompany, getAi, addAiCredit, deleteAiCredit, getVisits,
 };

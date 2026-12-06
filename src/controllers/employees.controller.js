@@ -79,7 +79,7 @@ const getEmployees = async (req, res) => {
          u.id, u.first_name, u.last_name, u.email, u.phone, u.role,
          CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title,
          u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS}
+         u.hire_date, u.departure_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS}
        FROM users u
        JOIN company c ON c.id = u.company_id
        WHERE u.company_id = $1
@@ -167,7 +167,7 @@ const getEmployee = async (req, res) => {
       `SELECT
          u.id, u.first_name, u.last_name, u.email, u.phone,
          u.job_title, u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.gross_salary, u.birth_date,
+         u.hire_date, u.departure_date, u.gross_salary, u.birth_date,
          u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS}
        FROM users u
        WHERE u.id = $1 AND u.company_id = $2`,
@@ -256,16 +256,58 @@ const updateEmployee = async (req, res) => {
 // DÉSACTIVATION D'UN EMPLOYÉ (soft delete)
 // ─────────────────────────────────────────────
 
-// DELETE /api/employees/:id
+// Date de départ (récap de paie, 6 déc. 2026, demande de Cédric) : quand le
+// gérant désactive un salarié qui a déjà eu au moins un créneau de travail,
+// Orgaly lui demande la date de départ (dernier jour du contrat), qui
+// apparaît comme « Sortie » dans le récap envoyé au comptable. Pas de
+// question pour un salarié qui n'a jamais travaillé (invitation par erreur…).
+const departureInfo = async (companyId, id) => (await db.query(
+  `SELECT u.hire_date,
+          (SELECT max(s.date) FROM shifts s
+            WHERE s.user_id = u.id AND s.type = 'travail' AND s.date <= CURRENT_DATE) AS last_work_day,
+          EXISTS (SELECT 1 FROM shifts s WHERE s.user_id = u.id AND s.type = 'travail') AS has_worked
+   FROM users u WHERE u.id = $1 AND u.company_id = $2 AND u.role = 'employee'`,
+  [id, companyId]
+)).rows[0] ?? null;
+
+// GET /api/employees/:id/departure
+const getDepartureInfo = async (req, res) => {
+  const info = await departureInfo(req.user.companyId, req.params.id);
+  if (!info) return res.status(404).json({ message: 'Employé introuvable.' });
+  res.json({
+    hasWorked: info.has_worked,
+    lastWorkDay: info.last_work_day ? toLocalDateString(info.last_work_day) : null,
+    hireDate: info.hire_date ? toLocalDateString(info.hire_date) : null,
+  });
+};
+
+// DELETE /api/employees/:id   { departureDate: 'AAAA-MM-JJ' } (s'il a travaillé)
 const deactivateEmployee = async (req, res) => {
   const { companyId } = req.user;
   const { id } = req.params;
+  const departureDate = req.body?.departureDate || null;
 
   try {
+    const info = await departureInfo(companyId, id);
+    if (info?.has_worked) {
+      if (!departureDate || !/^\d{4}-\d{2}-\d{2}$/.test(departureDate) || Number.isNaN(new Date(`${departureDate}T12:00:00`).getTime())) {
+        return res.status(400).json({ message: 'Indiquez la date de départ (dernier jour du contrat).' });
+      }
+      const hire = info.hire_date ? toLocalDateString(info.hire_date) : null;
+      if (hire && departureDate < hire) {
+        return res.status(400).json({ message: 'La date de départ est avant la date d\'embauche.' });
+      }
+      const today = new Date();
+      const min = toLocalDateString(new Date(today.getFullYear() - 2, today.getMonth(), today.getDate()));
+      const max = toLocalDateString(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate()));
+      if (departureDate < min || departureDate > max) {
+        return res.status(400).json({ message: 'Date de départ invalide.' });
+      }
+    }
     await db.query(
-      `UPDATE users SET is_active = FALSE, updated_at = NOW()
+      `UPDATE users SET is_active = FALSE, departure_date = $3, updated_at = NOW()
        WHERE id = $1 AND company_id = $2`,
-      [id, companyId]
+      [id, companyId, info?.has_worked ? departureDate : null]
     );
     await syncSubscriptionQuantity(companyId);
     res.json({ message: 'Employé désactivé.' });
@@ -289,7 +331,7 @@ const reactivateEmployee = async (req, res) => {
     // affiche le prix calculé sans rien bloquer (pas encore de paiement en ligne)
 
     const result = await db.query(
-      `UPDATE users SET is_active = TRUE, updated_at = NOW()
+      `UPDATE users SET is_active = TRUE, departure_date = NULL, updated_at = NOW()
        WHERE id = $1 AND company_id = $2
        RETURNING id`,
       [id, companyId]
@@ -299,30 +341,6 @@ const reactivateEmployee = async (req, res) => {
     }
     await syncSubscriptionQuantity(companyId);
     res.json({ message: 'Employé réactivé.' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Erreur serveur.' });
-  }
-};
-
-// ─────────────────────────────────────────────
-// ONGLET BULLETINS DE PAIE
-// ─────────────────────────────────────────────
-
-// GET /api/employees/:id/payslips
-const getPayslips = async (req, res) => {
-  const { companyId } = req.user;
-  const { id } = req.params;
-
-  try {
-    const result = await db.query(
-      `SELECT id, period_month, period_year, gross_amount, net_amount, file_url, created_at
-       FROM payslips
-       WHERE user_id = $1 AND company_id = $2
-       ORDER BY period_year DESC, period_month DESC`,
-      [id, companyId]
-    );
-    res.json(result.rows);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -659,24 +677,10 @@ const getMonthlySummary = async (req, res) => {
       [id, companyId, periodStart, periodEnd]
     );
 
-    // Paie sur demande (2 déc. 2026) : pas de bulletin dans le récap si la
-    // paie n'est pas activée pour l'entreprise
-    const payrollEnabled = Boolean((await db.query(
-      'SELECT payroll_enabled FROM company WHERE id = $1', [companyId]
-    )).rows[0]?.payroll_enabled);
-    const payslipResult = payrollEnabled ? await db.query(
-      `SELECT gross_amount, net_amount, file_url
-       FROM payslips
-       WHERE user_id = $1 AND company_id = $2 AND period_month = $3 AND period_year = $4`,
-      [id, companyId, month, year]
-    ) : { rows: [] };
-
     res.json({
       totalHours: parseFloat(totalHours.toFixed(2)),
       daysWorked,
       leaveDays: leavesResult.rows.map((r) => ({ leaveType: r.leave_type, days: parseFloat(r.days) })),
-      payrollEnabled,
-      payslip: payslipResult.rows[0] || null,
     });
   } catch (err) {
     console.error(err);
@@ -691,8 +695,8 @@ module.exports = {
   getEmployee,
   updateEmployee,
   deactivateEmployee,
+  getDepartureInfo,
   reactivateEmployee,
-  getPayslips,
   getDocuments,
   addDocument,
   getTimesheets,

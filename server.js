@@ -9,7 +9,7 @@ const authRoutes     = require('./src/routes/auth.routes');
 const employeeRoutes = require('./src/routes/employees.routes');
 const leavesRoutes   = require('./src/routes/leaves.routes');
 const scheduleRoutes = require('./src/routes/schedule.routes');
-const payrollRoutes  = require('./src/routes/payroll.routes');
+const recapRoutes    = require('./src/routes/recap.routes');
 const settingsRoutes = require('./src/routes/settings.routes');
 const shiftTemplatesRoutes = require('./src/routes/shiftTemplates.routes');
 const weekTemplatesRoutes = require('./src/routes/weekTemplates.routes');
@@ -25,6 +25,7 @@ const sitesRoutes    = require('./src/routes/sites.routes');
 const ownerRoutes    = require('./src/routes/owner.routes');
 const { activityMiddleware, startActivityPurge } = require('./src/services/activityLog.service');
 const { startRetention } = require('./src/services/retention.service');
+const { startRecapReminders } = require('./src/services/recapReminder.service');
 const billingRoutes  = require('./src/routes/billing.routes');
 const billingCtrl    = require('./src/controllers/billing.controller');
 
@@ -72,7 +73,7 @@ app.use('/api/billing',   billingRoutes);
 app.use('/api/employees', employeeRoutes);
 app.use('/api/leaves',    leavesRoutes);
 app.use('/api/schedule',  scheduleRoutes);
-app.use('/api/payroll',   payrollRoutes);
+app.use('/api/recap',     recapRoutes); // récap de paie pour le comptable (6 déc. 2026, remplace les bulletins)
 app.use('/api/settings',  settingsRoutes);
 app.use('/api/shift-templates', shiftTemplatesRoutes);
 app.use('/api/week-templates', weekTemplatesRoutes);
@@ -112,6 +113,7 @@ startActivityPurge();
 startVisitsPurge();
 startHealthHistory();
 startRetention(); // comptes inactifs depuis 2 ans : avertis puis supprimés (RGPD)
+startRecapReminders(); // rappel mensuel d'envoi du récap de paie au comptable (choix du gérant)
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Serveur RH démarré sur le port ${PORT}`);

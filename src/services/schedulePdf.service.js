@@ -78,7 +78,7 @@ const siteDot = (doc, cx, cy, r, color) => {
 };
 
 // Espaces insécables fines (dates, nombres) : la police standard des PDF ne
-// les connaît pas (voir pdf.service.js) → espace normale
+// les connaît pas → espace normale
 const clean = (s) => String(s ?? '').replace(/[  ]/g, ' ');
 
 const hhmm = (t) => String(t ?? '').slice(0, 5);

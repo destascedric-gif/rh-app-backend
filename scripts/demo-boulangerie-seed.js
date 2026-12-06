@@ -24,6 +24,7 @@ const db = require('../src/config/db');
 const { DEMO_EMAIL_DOMAIN } = require('../src/config/mailer');
 const { toLocalDateString } = require('../src/utils/date');
 const { recomputeUsedLeave } = require('../src/services/leaveBalance.service');
+const { seedRecap } = require('./demo-recap');
 const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
 
 const PHARMACY_ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
@@ -131,7 +132,7 @@ const main = async () => {
               team_schedule_visible = DEFAULT, open_days = $9,
               pentecost_monday_worked = DEFAULT,
               idcc = '0843', collective_agreement = 'Boulangerie-pâtisserie (entreprises artisanales)',
-              multi_site_enabled = TRUE, payroll_enabled = TRUE, ai_planning_enabled = TRUE
+              multi_site_enabled = TRUE, ai_planning_enabled = TRUE
        WHERE id = $7`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
        companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
@@ -141,9 +142,9 @@ const main = async () => {
     companyId = (await db.query(
       `INSERT INTO company (name, address, postal_code, city, sector, siret, plan, leave_accrual_per_month,
                            idcc, collective_agreement, open_days,
-                           multi_site_enabled, payroll_enabled, ai_planning_enabled)
+                           multi_site_enabled, ai_planning_enabled)
        VALUES ($1, $2, $3, $4, $5, $6, 'pro', $7, '0843', 'Boulangerie-pâtisserie (entreprises artisanales)', $8,
-               TRUE, TRUE, TRUE)
+               TRUE, TRUE)
        RETURNING id`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
        DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
@@ -329,6 +330,13 @@ const main = async () => {
   // ── Soldes de congés calculés à partir du planning ────
   const year = new Date().getFullYear();
   for (const id of Object.values(ids)) await recomputeUsedLeave(id, companyId, year);
+
+  // ── Récap de paie : expert-comptable inventé, une prime, un acompte ──
+  await seedRecap(db, companyId, adminId, [
+    { userId: ids.Julien, kind: 'prime', label: 'Prime de fin d\'année', amount: 150 },
+    { userId: ids.Julien, kind: 'acompte', amount: 200, note: 'versé le 15 du mois' },
+    { userId: ids.Mehdi, kind: 'remarque', note: 'Mutuelle : dispense à partir du mois prochain' },
+  ]);
 
   console.log([
     '',

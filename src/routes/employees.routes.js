@@ -4,7 +4,6 @@ const auth     = require('../middleware/auth');
 const isAdmin  = require('../middleware/isAdmin');
 const isAdminOrManager = require('../middleware/isAdminOrManager');
 const validate = require('../middleware/validate');
-const requirePayroll = require('../middleware/requirePayroll');
 const {
   updateEmployeeSchema,
   addDocumentSchema,
@@ -35,11 +34,11 @@ router.get   ('/',    isAdminOrManager, ctrl.getEmployees);        // Liste tous
 router.put   ('/order', isAdmin, validate(reorderEmployeesSchema), ctrl.reorderEmployees); // Ordre dans le planning
 router.get   ('/:id', isAdmin, ctrl.getEmployee);         // Fiche détaillée
 router.put   ('/:id', isAdmin, validate(updateEmployeeSchema), ctrl.updateEmployee); // Modifier la fiche
-router.delete('/:id', isAdmin, ctrl.deactivateEmployee);  // Désactiver (soft delete)
+router.get   ('/:id/departure', isAdmin, ctrl.getDepartureInfo); // A-t-il travaillé ? (date de départ à demander)
+router.delete('/:id', isAdmin, ctrl.deactivateEmployee);  // Désactiver (soft delete), avec la date de départ
 router.put   ('/:id/reactivate', isAdmin, ctrl.reactivateEmployee); // Réactiver
 
 // ── Onglets de la fiche ───────────────────────────────
-router.get   ('/:id/payslips',   isAdmin, requirePayroll, ctrl.getPayslips);   // Bulletins de paie (si la paie est activée)
 router.get   ('/:id/documents',  isAdmin, ctrl.getDocuments);  // Documents
 router.post  ('/:id/documents',  isAdmin, validate(addDocumentSchema), ctrl.addDocument);   // Ajouter un doc
 router.get   ('/:id/timesheets', isAdmin, ctrl.getTimesheets); // Pointage
