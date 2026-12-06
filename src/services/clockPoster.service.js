@@ -90,7 +90,7 @@ const generateClockPoster = ({ companyName, siteName, url, createdOn }) => new P
     sy += 36;
   }
   doc.font('Helvetica').fontSize(11.5).fillColor(MUTED)
-     .text('Le 1er scan de la journée note votre arrivée, le suivant votre départ (puis retour de pause, départ...).',
+     .text('Le 1er scan de la journée note votre arrivée, le 2e votre départ. Pas besoin de scanner la pause : celle du planning est comptée.',
        sx - 13, sy + 6, { width: W - (sx - 13) - M });
 
   // Pied de page
