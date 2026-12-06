@@ -27,6 +27,16 @@ ALTER TABLE company
   ADD COLUMN IF NOT EXISTS clock_alert_cases TEXT[] NOT NULL
     DEFAULT ARRAY['late', 'early', 'missing_out', 'unplanned'];
 
+-- La pause se scanne-t-elle ? (choix du gérant, Paramètres → Pointage)
+--   FALSE (par défaut) : 2 scans par jour (arrivée, départ) ; la pause
+--                        prévue au planning est retirée, même si le salarié
+--                        a scanné en partant en pause
+--   TRUE               : le salarié scanne aussi en partant en pause et en
+--                        revenant ; la vraie pause est retenue (s'il oublie,
+--                        celle du planning est retirée)
+ALTER TABLE company
+  ADD COLUMN IF NOT EXISTS clock_pause_scan BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- Code imprimé dans le QR de chaque magasin (adresse /pointer/<code>).
 -- Créé à la première ouverture de Paramètres → Pointage ; « Changer le QR »
 -- en tire un nouveau : l'ancienne affiche (ou sa photo) ne marche plus.

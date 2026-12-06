@@ -4,16 +4,12 @@ const QRCode = require('qrcode');
 // ─────────────────────────────────────────────────────────────
 // AFFICHE DU POINTAGE (6 déc. 2026) : A4 portrait à imprimer et à coller
 // près de la caisse. Le QR est dessiné en carrés (net à l'impression).
-// Phrase sur la position : information des salariés (Code du travail,
-// L1222-4 : aucun dispositif de contrôle sans les en avoir informés).
 // ─────────────────────────────────────────────────────────────
 
 const BLUE = '#3457D5';
 const INK = '#1C1A17';
-const MUTED = '#5F574C';
 const LIGHT = '#8A8072';
 const BORDER = '#E8E1D6';
-const SUBTLE = '#F7F4EE';
 
 // Logo Orgaly (comme BrandMark du site) : trois points reliés en triangle,
 // blancs sur un carré bleu arrondi
@@ -43,8 +39,10 @@ const drawQr = (doc, text, x, y, size) => {
   doc.restore();
 };
 
-// { companyName, siteName (null avec un seul magasin), url, createdOn : date du code }
-const generateClockPoster = ({ companyName, siteName, url, createdOn }) => new Promise((resolve, reject) => {
+// { companyName, siteName (null avec un seul magasin), url, createdOn : date du code, pauseScan }
+// Version simple (demande de Cédric, 6 déc.) : seulement les étapes pour
+// scanner. La phrase « jamais votre position » est sur l'écran du téléphone.
+const generateClockPoster = ({ companyName, siteName, url, createdOn, pauseScan = false }) => new Promise((resolve, reject) => {
   const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: 'Affiche de pointage', Author: 'Orgaly' } });
   const chunks = [];
   doc.on('data', (c) => chunks.push(c));
@@ -56,23 +54,23 @@ const generateClockPoster = ({ companyName, siteName, url, createdOn }) => new P
   const M = 48;
 
   // Bandeau bleu
-  doc.rect(0, 0, W, 150).fill(BLUE);
-  doc.font('Helvetica-Bold').fontSize(40).fillColor('#FFFFFF')
-     .text('Pointez ici', M, 44, { width: W - 2 * M, align: 'center' });
-  doc.font('Helvetica').fontSize(16).fillColor('#DCE3FA')
-     .text('Arrivée et départ, en un scan', M, 96, { width: W - 2 * M, align: 'center' });
+  doc.rect(0, 0, W, 140).fill(BLUE);
+  doc.font('Helvetica-Bold').fontSize(44).fillColor('#FFFFFF')
+     .text('Pointez ici', M, 36, { width: W - 2 * M, align: 'center' });
+  doc.font('Helvetica').fontSize(18).fillColor('#DCE3FA')
+     .text(pauseScan ? 'Arrivée, pause et départ' : 'Arrivée et départ', M, 92, { width: W - 2 * M, align: 'center' });
 
   // Entreprise et magasin
   const place = siteName ? `${companyName} - ${siteName}` : companyName;
   doc.font('Helvetica-Bold').fontSize(18).fillColor(INK)
-     .text(place, M, 182, { width: W - 2 * M, align: 'center', lineBreak: false, ellipsis: true });
+     .text(place, M, 170, { width: W - 2 * M, align: 'center', lineBreak: false, ellipsis: true });
 
   // QR dans un cadre
-  const qrSize = 280;
+  const qrSize = 320;
   const frame = qrSize + 48;
   const fx = (W - frame) / 2;
-  const fy = 222;
-  doc.roundedRect(fx, fy, frame, frame, 22).lineWidth(3).fillAndStroke('#FFFFFF', BLUE);
+  const fy = 208;
+  doc.roundedRect(fx, fy, frame, frame, 24).lineWidth(3).fillAndStroke('#FFFFFF', BLUE);
   drawQr(doc, url, fx + 24, fy + 24, qrSize);
 
   // Les 3 étapes
@@ -81,24 +79,17 @@ const generateClockPoster = ({ companyName, siteName, url, createdOn }) => new P
     ['2', 'Visez ce code.'],
     ['3', 'Touchez le lien qui apparaît : c\'est noté.'],
   ];
-  let sy = fy + frame + 30;
-  const sx = 118;
+  let sy = fy + frame + 40;
+  const sx = 124;
   for (const [n, text] of steps) {
-    doc.circle(sx, sy + 9, 13).fill(BLUE);
-    doc.font('Helvetica-Bold').fontSize(14).fillColor('#FFFFFF').text(n, sx - 13, sy + 4, { width: 26, align: 'center' });
-    doc.font('Helvetica').fontSize(15).fillColor(INK).text(text, sx + 26, sy + 1, { width: W - sx - 26 - M });
-    sy += 36;
+    doc.circle(sx, sy + 10, 15).fill(BLUE);
+    doc.font('Helvetica-Bold').fontSize(16).fillColor('#FFFFFF').text(n, sx - 15, sy + 4, { width: 30, align: 'center' });
+    doc.font('Helvetica').fontSize(17).fillColor(INK).text(text, sx + 28, sy + 1, { width: W - sx - 28 - M });
+    sy += 44;
   }
-  doc.font('Helvetica').fontSize(11.5).fillColor(MUTED)
-     .text('Le 1er scan de la journée note votre arrivée, le 2e votre départ. Pas besoin de scanner la pause : celle du planning est comptée.',
-       sx - 13, sy + 6, { width: W - (sx - 13) - M });
 
-  // Pied de page
-  const fy2 = H - 92;
-  doc.roundedRect(M, fy2, W - 2 * M, 44, 10).fill(SUBTLE);
-  doc.font('Helvetica').fontSize(10.5).fillColor(MUTED)
-     .text('Seule l\'heure de votre scan est enregistrée, jamais votre position.', M + 16, fy2 + 10, { width: W - 2 * M - 32 })
-     .text('Vous retrouvez vos pointages dans Orgaly, rubrique « Mon pointage ».', M + 16, fy2 + 25, { width: W - 2 * M - 32 });
+  // Pied de page : logo et date du QR (pour reconnaître la bonne affiche
+  // après « Changer le QR »)
   doc.moveTo(M, H - 34).lineTo(W - M, H - 34).lineWidth(0.6).stroke(BORDER);
   logo(doc, M, H - 26, 14);
   doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text('Orgaly', M + 20, H - 23, { lineBreak: false });

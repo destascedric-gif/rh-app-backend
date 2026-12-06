@@ -72,19 +72,30 @@ const toMin = (hhmm) => {
 };
 
 // events : [{ kind, hm: 'HH:MM', site_id }] dans l'ordre. Première arrivée,
-// dernier départ (si le nombre de scans est pair), pauses = temps entre un
-// départ et le retour suivant. plannedBreak : pause prévue au planning ce
-// jour-là, déduite quand le salarié n'a pas pointé de pause (2 scans).
-const summarize = (events, plannedBreak = 0) => {
+// dernier départ (si le nombre de scans est pair). Pause :
+//  - pause non scannée (réglage par défaut) : pauses prévues au planning ce
+//    jour-là, pour la partie comprise entre l'arrivée et le départ (un
+//    salarié parti à midi n'a pas la pause de 12 h 30 en moins) ;
+//  - pause scannée (company.clock_pause_scan) : temps entre un départ et le
+//    retour suivant ; s'il n'a scanné que 2 fois, pauses du planning.
+// plannedBreaks : [[début, fin]] en minutes depuis minuit.
+const summarize = (events, plannedBreaks = [], pauseScan = false) => {
   if (!events.length) return null;
   const clockIn = events[0].hm;
   const complete = events.length % 2 === 0;
   const clockOut = complete ? events[events.length - 1].hm : null;
   let breakMinutes = 0;
-  for (let i = 1; i + 1 < events.length; i += 2) {
-    breakMinutes += Math.max(0, toMin(events[i + 1].hm) - toMin(events[i].hm));
+  if (pauseScan && events.length > 2) {
+    for (let i = 1; i + 1 < events.length; i += 2) {
+      breakMinutes += Math.max(0, toMin(events[i + 1].hm) - toMin(events[i].hm));
+    }
+  } else {
+    const from = toMin(clockIn);
+    const to = clockOut ? toMin(clockOut) : Infinity;
+    for (const [b0, b1] of plannedBreaks) {
+      breakMinutes += Math.max(0, Math.min(b1, to) - Math.max(b0, from));
+    }
   }
-  if (events.length <= 2) breakMinutes = plannedBreak;
   let totalHours = null;
   if (clockOut) {
     const minutes = toMin(clockOut) - toMin(clockIn) - breakMinutes;
@@ -100,18 +111,21 @@ const dayEvents = async (client, userId, day) => (await client.query(
   [userId, day]
 )).rows;
 
-// Minutes de pause du créneau de travail prévu ce jour-là
-const plannedBreakMinutes = async (client, userId, day) => Number((await client.query(
-  `SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (b.end_time - b.start_time)) / 60), 0)::int AS m
+// Pauses du créneau de travail prévu ce jour-là : [[début, fin]] en minutes
+const plannedBreaks = async (client, userId, day) => (await client.query(
+  `SELECT (EXTRACT(EPOCH FROM b.start_time) / 60)::int AS b0, (EXTRACT(EPOCH FROM b.end_time) / 60)::int AS b1
    FROM shifts s JOIN shift_breaks b ON b.shift_id = s.id
    WHERE s.user_id = $1 AND s.date = $2 AND COALESCE(s.type, 'travail') = 'travail'`,
   [userId, day]
-)).rows[0]?.m ?? 0);
+)).rows.map((r) => [r.b0, r.b1]);
 
 // Refait la ligne du jour (exportée pour la démo boulangerie)
 const rebuildDay = async (client, { userId, companyId, day }) => {
   const events = await dayEvents(client, userId, day);
-  const sum = summarize(events, events.length <= 2 ? await plannedBreakMinutes(client, userId, day) : 0);
+  const pauseScan = (await client.query(
+    'SELECT clock_pause_scan FROM company WHERE id = $1', [companyId]
+  )).rows[0]?.clock_pause_scan === true;
+  const sum = summarize(events, await plannedBreaks(client, userId, day), pauseScan);
   if (!sum) {
     // Plus aucun scan ce jour-là (scan annulé) : la ligne faite par les
     // scans disparaît ; une ligne corrigée par le gérant reste
@@ -149,11 +163,11 @@ const plannedShift = async (client, userId, day) => (await client.query(
   [userId, day]
 )).rows[0] ?? null;
 
-// Renvoie { kind, time, duplicate, event_id, can_undo, site, planned, first_name }
+// Renvoie { kind, time, duplicate, event_id, can_undo, site, planned, pause_scan, first_name }
 const scan = async (user, code) => {
   if (user.role === 'owner') throw new ClockError(403, 'owner', 'Le pointage est réservé aux salariés.');
   const site = (await db.query(
-    `SELECT s.id, s.name, s.color, s.is_main, s.company_id, c.qr_clock_enabled, c.multi_site_enabled
+    `SELECT s.id, s.name, s.color, s.is_main, s.company_id, c.qr_clock_enabled, c.multi_site_enabled, c.clock_pause_scan
      FROM sites s JOIN company c ON c.id = s.company_id
      WHERE s.clock_code = $1`,
     [String(code || '').slice(0, 32)]
@@ -211,6 +225,7 @@ const scan = async (user, code) => {
       can_undo: event.age < UNDO_SECONDS,
       site: { name: site.name, color: site.color, show: Boolean(site.multi_site_enabled) && !site.is_main },
       planned,
+      pause_scan: site.clock_pause_scan === true,
       first_name: me.first_name,
     };
   } catch (err) {

@@ -51,7 +51,7 @@ const getSettings = async (req, res) => {
   const { companyId } = req.user;
   try {
     const c = (await db.query(
-      'SELECT clock_alert_minutes, clock_alert_cases FROM company WHERE id = $1', [companyId]
+      'SELECT clock_alert_minutes, clock_alert_cases, clock_pause_scan FROM company WHERE id = $1', [companyId]
     )).rows[0];
     const sites = await clock.clockSites(companyId);
     // Aperçu du QR (dessin SVG) pour la fenêtre Paramètres → Pointage
@@ -63,6 +63,7 @@ const getSettings = async (req, res) => {
     res.json({
       alert_minutes: c.clock_alert_minutes,
       alert_cases: c.clock_alert_cases,
+      pause_scan: c.clock_pause_scan,
       sites: withQr,
     });
   } catch (err) {
@@ -70,20 +71,23 @@ const getSettings = async (req, res) => {
   }
 };
 
-// PUT /api/clock/settings { alertMinutes, alertCases } (gérant)
+// PUT /api/clock/settings { alertMinutes, alertCases, pauseScan } (gérant)
 const updateSettings = async (req, res) => {
   const { companyId } = req.user;
   const minutes = Number(req.body?.alertMinutes);
   const cases = req.body?.alertCases;
+  const pauseScan = req.body?.pauseScan;
   if (!clock.ALERT_MINUTES.includes(minutes)) return res.status(400).json({ message: 'Durée invalide.' });
   if (!Array.isArray(cases) || cases.some((k) => !clock.ALERT_CASES.includes(k))) {
     return res.status(400).json({ message: 'Choix invalide.' });
   }
+  if (pauseScan !== undefined && typeof pauseScan !== 'boolean') return res.status(400).json({ message: 'Choix invalide.' });
   try {
     const row = (await db.query(
-      `UPDATE company SET clock_alert_minutes = $2, clock_alert_cases = $3::text[]
-       WHERE id = $1 RETURNING clock_alert_minutes AS alert_minutes, clock_alert_cases AS alert_cases`,
-      [companyId, minutes, clock.ALERT_CASES.filter((k) => cases.includes(k))]
+      `UPDATE company SET clock_alert_minutes = $2, clock_alert_cases = $3::text[], clock_pause_scan = COALESCE($4, clock_pause_scan)
+       WHERE id = $1 RETURNING clock_alert_minutes AS alert_minutes, clock_alert_cases AS alert_cases,
+                 clock_pause_scan AS pause_scan`,
+      [companyId, minutes, clock.ALERT_CASES.filter((k) => cases.includes(k)), pauseScan ?? null]
     )).rows[0];
     res.json(row);
   } catch (err) {
@@ -113,12 +117,13 @@ const poster = async (req, res) => {
     const sites = await clock.clockSites(companyId);
     const site = sites.find((s) => s.id === siteId);
     if (!site) return res.status(404).json({ message: 'Magasin introuvable.' });
-    const company = (await db.query('SELECT name FROM company WHERE id = $1', [companyId])).rows[0];
+    const company = (await db.query('SELECT name, clock_pause_scan FROM company WHERE id = $1', [companyId])).rows[0];
     const pdf = await generateClockPoster({
       companyName: company.name,
       siteName: sites.length > 1 ? site.name : null,
       url: site.url,
       createdOn: frLongDate(site.code_at),
+      pauseScan: company.clock_pause_scan,
     });
     const label = sites.length > 1 ? ` - ${site.name}` : '';
     const ascii = label.normalize('NFD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');

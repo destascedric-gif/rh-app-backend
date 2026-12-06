@@ -135,7 +135,8 @@ const main = async () => {
               pentecost_monday_worked = DEFAULT,
               idcc = '0843', collective_agreement = 'Boulangerie-pâtisserie (entreprises artisanales)',
               multi_site_enabled = TRUE, payroll_enabled = TRUE, ai_planning_enabled = TRUE,
-              qr_clock_enabled = TRUE, clock_alert_minutes = DEFAULT, clock_alert_cases = DEFAULT
+              qr_clock_enabled = TRUE, clock_alert_minutes = DEFAULT, clock_alert_cases = DEFAULT,
+              clock_pause_scan = DEFAULT
        WHERE id = $7`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
        companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
