@@ -73,7 +73,8 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
     { key: 'hs2', label: `HS\n+${r.tier2} %`, w: 42, num: true },
     { key: 'hc1', label: 'HC\n+10 %', w: 42, num: true },
     { key: 'hc2', label: 'HC\n+25 %', w: 42, num: true },
-    { key: 'abs', label: 'Absences', w: 162 },
+    // gap : marge à gauche, pour ne pas coller au tiret de la colonne HC
+    { key: 'abs', label: 'Absences', w: 162, gap: 12 },
     { key: 'primes', label: 'Primes\n(brut)', w: 70, num: true },
     { key: 'acomptes', label: 'Acomptes\n(net versé)', w: 58, num: true },
   ];
@@ -127,7 +128,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
     let x = M;
     doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#FFFFFF');
     for (const c of cols) {
-      doc.text(c.label, x + PAD, y + 5, { width: c.w - 2 * PAD, align: c.num ? 'right' : 'left', lineGap: 0 });
+      doc.text(c.label, x + PAD + (c.gap || 0), y + 5, { width: c.w - 2 * PAD - (c.gap || 0), align: c.num ? 'right' : 'left', lineGap: 0 });
       x += c.w;
     }
     y += headerH;
@@ -167,7 +168,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
 
   const drawRow = (e, shaded) => {
     const lines = cellLines(e);
-    const h = Math.max(22, ...cols.map((c) => cellHeight(lines[c.key], c.w))) + 2 * PAD - 2;
+    const h = Math.max(22, ...cols.map((c) => cellHeight(lines[c.key], c.w - (c.gap || 0)))) + 2 * PAD - 2;
     if (y + h > bottom) newPage();
     if (shaded) doc.rect(M, y, W, h).fill('#FBFBFD');
     let x = M;
@@ -177,7 +178,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
         if (!l.t) continue;
         lineFont(l);
         doc.fillColor(l.small ? C.muted : (l.t === dash ? C.light : C.text))
-          .text(l.t, x + PAD, ly, { width: c.w - 2 * PAD, align: c.num ? 'right' : 'left' });
+          .text(l.t, x + PAD + (c.gap || 0), ly, { width: c.w - 2 * PAD - (c.gap || 0), align: c.num ? 'right' : 'left' });
         ly = doc.y + 1;
       }
       x += c.w;
@@ -194,7 +195,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
       doc.rect(M, y, W, 18).fill(C.group);
       doc.circle(M + 10, y + 9, 3.5).fill(g.site.color || C.blue);
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(C.ink)
-        .text(`Magasin : ${g.site.name} · ${g.employees.length} salarié${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
+        .text(`Magasin : ${g.site.name}${g.site.siret && g.site.siret !== data.company.siret ? ` · SIRET ${g.site.siret}` : ''} · ${g.employees.length} salarié${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
       y += 18;
     }
     g.employees.forEach((e, i) => drawRow(e, i % 2 === 1));

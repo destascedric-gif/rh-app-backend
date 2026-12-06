@@ -211,7 +211,8 @@ const computeRecap = async (companyId, year, month) => {
 
   // Plusieurs magasins : chaque salarié dans son magasin principal
   const ctx = await siteContext(companyId);
-  const sites = ctx ? [...ctx.byId.values()].map((s) => ({ id: s.id, name: s.name, color: s.color })) : [];
+  // SIRET du magasin : utile au comptable quand chaque magasin est un établissement
+  const sites = ctx ? [...ctx.byId.values()].map((s) => ({ id: s.id, name: s.name, color: s.color, siret: s.siret || null })) : [];
 
   // Primes, acomptes, remarques du mois
   const items = (await db.query(

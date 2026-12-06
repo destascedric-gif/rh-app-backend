@@ -17,7 +17,7 @@ const seedRecap = async (db, companyId, adminId, examples) => {
   await db.query('DELETE FROM payroll_items WHERE company_id = $1', [companyId]);
   await db.query(
     `UPDATE company SET accountant_firm = 'Cabinet Martin Expertise (démo)',
-            accountant_email = $2, accountant_contact = 'Claire Martin', recap_reminder = 'd25',
+            accountant_email = $2, accountant_contact = 'Mme Laurent, gestionnaire de paie', recap_reminder = 'd25',
             recap_reminded_for = NULL
      WHERE id = $1`,
     [companyId, `paie.cabinet-martin${DEMO_EMAIL_DOMAIN}`]
