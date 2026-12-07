@@ -694,7 +694,20 @@ const addMyTimesheet = async (req, res) => {
   }
 };
 
-// PUT /api/employees/me/timesheets/:timesheetId — toute modification employé repasse en attente
+// Un pointage tapé à la main et déjà validé ou refusé ne se modifie plus ni ne
+// se supprime par le salarié : seul le gérant ou le responsable le corrige
+// (décision du 7 déc. 2026, refonte lot 5).
+const DECIDED_LOCKED = 'Ce pointage a déjà été validé ou refusé : seul votre responsable peut encore le corriger.';
+const notFoundOrLocked = async (res, { userId, companyId, timesheetId }) => {
+  const r = await db.query(
+    "SELECT status FROM timesheets WHERE id = $1 AND user_id = $2 AND company_id = $3 AND source = 'saisie'",
+    [timesheetId, userId, companyId]
+  );
+  if (r.rows[0]) return res.status(409).json({ message: DECIDED_LOCKED });
+  return res.status(404).json({ message: 'Pointage introuvable.' });
+};
+
+// PUT /api/employees/me/timesheets/:timesheetId — seulement tant qu'il est en attente
 const updateMyTimesheet = async (req, res) => {
   const { id: userId, companyId } = req.user;
   const { timesheetId } = req.params;
@@ -705,11 +718,11 @@ const updateMyTimesheet = async (req, res) => {
     if (await isQrLine({ userId, companyId, timesheetId })) return res.status(409).json({ message: QR_LOCKED });
     const result = await db.query(
       `UPDATE timesheets SET clock_in = $1, clock_out = $2, break_minutes = $3, total_hours = $4, note = $5, status = 'en_attente'
-       WHERE id = $6 AND user_id = $7 AND company_id = $8 AND source = 'saisie'
+       WHERE id = $6 AND user_id = $7 AND company_id = $8 AND source = 'saisie' AND status = 'en_attente'
        RETURNING id, date, clock_in, clock_out, break_minutes, total_hours, note, status`,
       [clockIn || null, clockOut || null, breakMinutes || 0, totalHours, note || null, timesheetId, userId, companyId]
     );
-    if (!result.rows[0]) return res.status(404).json({ message: 'Pointage introuvable.' });
+    if (!result.rows[0]) return notFoundOrLocked(res, { userId, companyId, timesheetId });
     res.json(result.rows[0]);
   } catch (err) {
     console.error(err);
@@ -725,10 +738,10 @@ const deleteMyTimesheet = async (req, res) => {
   try {
     if (await isQrLine({ userId, companyId, timesheetId })) return res.status(409).json({ message: QR_LOCKED });
     const result = await db.query(
-      "DELETE FROM timesheets WHERE id = $1 AND user_id = $2 AND company_id = $3 AND source = 'saisie' RETURNING id",
+      "DELETE FROM timesheets WHERE id = $1 AND user_id = $2 AND company_id = $3 AND source = 'saisie' AND status = 'en_attente' RETURNING id",
       [timesheetId, userId, companyId]
     );
-    if (result.rows.length === 0) return res.status(404).json({ message: 'Pointage introuvable.' });
+    if (result.rows.length === 0) return notFoundOrLocked(res, { userId, companyId, timesheetId });
     res.json({ message: 'Pointage supprimé.' });
   } catch (err) {
     console.error(err);
