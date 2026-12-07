@@ -11,6 +11,20 @@ const SITE_COLUMNS = `
          COALESCE(u.site_id, (SELECT st.id FROM sites st WHERE st.company_id = u.company_id AND st.is_main)) AS site_id,
          COALESCE((SELECT array_agg(us.site_id) FROM user_sites us WHERE us.user_id = u.id), '{}') AS backup_site_ids`;
 
+// Fiche sans aucune trace (créée par erreur, demande de Cédric du 7 déc. 2026) :
+// jamais planifiée, aucun pointage, congé, prime, document ni réunion. Elle
+// seule peut être supprimée pour de bon ; les autres sont « retirées de
+// l'équipe » (désactivées), car leur historique doit être gardé (décompte
+// des heures : 1 an, art. D3171-16 du Code du travail ; paie plus longtemps).
+const noHistorySql = (u) => `(${u}.role = 'employee'
+         AND NOT EXISTS (SELECT 1 FROM shifts x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM timesheets x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM clock_events x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM leave_requests x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM payroll_items x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.user_id = ${u}.id)
+         AND NOT EXISTS (SELECT 1 FROM meeting_participants x WHERE x.user_id = ${u}.id))`;
+
 // GET /api/employees/timesheets/pending — tous les pointages en attente de
 // validation de l'entreprise (pour le tableau de bord admin)
 const getPendingTimesheets = async (req, res) => {
@@ -103,7 +117,8 @@ const getEmployees = async (req, res) => {
          u.id, u.first_name, u.last_name, u.email, u.phone, u.role,
          CASE WHEN u.role = 'admin' THEN COALESCE(NULLIF(u.job_title, ''), 'Gérant') ELSE u.job_title END AS job_title,
          u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.departure_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS}
+         u.hire_date, u.departure_date, u.gross_salary, u.photo_url, u.is_active, u.invite_accepted,${SITE_COLUMNS},
+         ${noHistorySql('u')} AS can_delete
        FROM users u
        JOIN company c ON c.id = u.company_id
        WHERE u.company_id = $1
@@ -192,7 +207,8 @@ const getEmployee = async (req, res) => {
          u.id, u.first_name, u.last_name, u.email, u.phone,
          u.job_title, u.department, u.contract_type, u.work_time, u.weekly_hours,
          u.hire_date, u.departure_date, u.gross_salary, u.birth_date,
-         u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS}
+         u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS},
+         ${noHistorySql('u')} AS can_delete
        FROM users u
        WHERE u.id = $1 AND u.company_id = $2`,
       [id, companyId]
@@ -289,7 +305,8 @@ const departureInfo = async (companyId, id) => (await db.query(
   `SELECT u.hire_date,
           (SELECT max(s.date) FROM shifts s
             WHERE s.user_id = u.id AND s.type = 'travail' AND s.date <= CURRENT_DATE) AS last_work_day,
-          EXISTS (SELECT 1 FROM shifts s WHERE s.user_id = u.id AND s.type = 'travail') AS has_worked
+          EXISTS (SELECT 1 FROM shifts s WHERE s.user_id = u.id AND s.type = 'travail') AS has_worked,
+          ${noHistorySql('u')} AS can_delete
    FROM users u WHERE u.id = $1 AND u.company_id = $2 AND u.role = 'employee'`,
   [id, companyId]
 )).rows[0] ?? null;
@@ -302,6 +319,7 @@ const getDepartureInfo = async (req, res) => {
     hasWorked: info.has_worked,
     lastWorkDay: info.last_work_day ? toLocalDateString(info.last_work_day) : null,
     hireDate: info.hire_date ? toLocalDateString(info.hire_date) : null,
+    canDelete: info.can_delete,
   });
 };
 
@@ -339,6 +357,54 @@ const deactivateEmployee = async (req, res) => {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
   }
+};
+
+// ─────────────────────────────────────────────
+// SUPPRESSION DÉFINITIVE D'UNE FICHE VIDE (7 déc. 2026)
+// ─────────────────────────────────────────────
+
+// DELETE /api/employees/:id/permanent — seulement une fiche sans aucune trace
+// (voir noHistorySql) : créée par erreur, invitation comprise. Sinon 409 :
+// il faut la retirer de l'équipe (désactiver) pour garder son historique.
+const deleteEmployeePermanently = async (req, res) => {
+  const { companyId } = req.user;
+  const { id } = req.params;
+
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const found = (await client.query(
+      `SELECT u.id, ${noHistorySql('u')} AS can_delete
+       FROM users u WHERE u.id = $1 AND u.company_id = $2 AND u.role = 'employee'
+       FOR UPDATE`,
+      [id, companyId]
+    )).rows[0];
+    if (!found) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ message: 'Employé introuvable.' });
+    }
+    if (!found.can_delete) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        message: "Cette fiche a déjà un historique (planning, pointage, congé…) : retirez-la de l'équipe au lieu de la supprimer.",
+      });
+    }
+    await client.query('DELETE FROM users WHERE id = $1 AND company_id = $2', [id, companyId]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error(err);
+    return res.status(500).json({ message: 'Erreur serveur.' });
+  } finally {
+    client.release();
+  }
+
+  try {
+    await syncSubscriptionQuantity(companyId);
+  } catch (err) {
+    console.error(err);
+  }
+  res.json({ message: 'Fiche supprimée.' });
 };
 
 // ─────────────────────────────────────────────
@@ -741,6 +807,7 @@ module.exports = {
   getEmployee,
   updateEmployee,
   deactivateEmployee,
+  deleteEmployeePermanently,
   getDepartureInfo,
   reactivateEmployee,
   getDocuments,

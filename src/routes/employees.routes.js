@@ -38,6 +38,7 @@ router.get   ('/:id', isAdmin, ctrl.getEmployee);         // Fiche détaillée
 router.put   ('/:id', isAdmin, validate(updateEmployeeSchema), ctrl.updateEmployee); // Modifier la fiche
 router.get   ('/:id/departure', isAdmin, ctrl.getDepartureInfo); // A-t-il travaillé ? (date de départ à demander)
 router.delete('/:id', isAdmin, ctrl.deactivateEmployee);  // Désactiver (soft delete), avec la date de départ
+router.delete('/:id/permanent', isAdmin, ctrl.deleteEmployeePermanently); // Supprimer une fiche vide (créée par erreur)
 router.put   ('/:id/reactivate', isAdmin, ctrl.reactivateEmployee); // Réactiver
 
 // ── Onglets de la fiche ───────────────────────────────
