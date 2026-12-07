@@ -39,6 +39,8 @@ const updateShiftSchema = z.object({
   note:      optionalText(),
   breaks:    z.array(breakSchema).optional(),
   type:      z.enum(SHIFT_TYPES, { error: 'Type de créneau invalide.' }).optional(),
+  // Changer le magasin du créneau (gérant, 7 déc. 2026) ; absent = inchangé
+  siteId,
 })
   .refine((d) => d.startTime < d.endTime, { message: "L'heure de début doit être avant l'heure de fin.", path: ['startTime'] })
   .refine(breaksWithinShift, BREAKS_ERROR);

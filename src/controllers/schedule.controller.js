@@ -395,7 +395,7 @@ const createShift = async (req, res) => {
 const updateShift = async (req, res) => {
   const { companyId } = req.user;
   const { id }        = req.params;
-  const { startTime, endTime, note, breaks = [], type = 'travail' } = req.body;
+  const { startTime, endTime, note, breaks = [], type = 'travail', siteId } = req.body;
 
   // Responsable : un créneau de son magasin (ou un repos/congé de ses
   // salariés) ; un renfort reste « au travail »
@@ -404,6 +404,19 @@ const updateShift = async (req, res) => {
     const owner = ok && (await db.query('SELECT user_id FROM shifts WHERE id = $1', [id])).rows[0];
     const scope = owner && await userScope(companyId, req.scopeSiteId, owner.user_id);
     if (!ok || (type !== 'travail' && !scope?.home)) return res.status(403).json({ message: NOT_YOURS });
+    // Le responsable ne déplace pas un créneau vers un autre magasin
+    if (siteId && siteId !== req.scopeSiteId) return res.status(403).json({ message: NOT_YOURS });
+  }
+
+  // Magasin (7 déc. 2026, demande de Cédric) : le gérant peut changer le
+  // magasin d'un créneau depuis la fenêtre « Modifier le créneau ». Sans
+  // siteId, le créneau garde son magasin.
+  const moveSite = Boolean(siteId) && !req.scopeSiteId;
+  let newSite = null;
+  if (moveSite) {
+    const found = await findSite(companyId, siteId);
+    if (!found) return res.status(404).json({ message: 'Magasin introuvable.' });
+    newSite = storedSiteId(found);
   }
 
   const client = await db.connect();
@@ -412,10 +425,11 @@ const updateShift = async (req, res) => {
 
     const result = await client.query(
       `UPDATE shifts
-       SET start_time = $1, end_time = $2, note = $3, type = $4, updated_at = NOW()
+       SET start_time = $1, end_time = $2, note = $3, type = $4, updated_at = NOW(),
+           site_id = CASE WHEN $7 THEN $8::uuid ELSE site_id END
        WHERE id = $5 AND company_id = $6
        RETURNING *`,
-      [startTime, endTime, note, type, id, companyId]
+      [startTime, endTime, note, type, id, companyId, moveSite, newSite]
     );
 
     if (result.rows.length === 0) {
