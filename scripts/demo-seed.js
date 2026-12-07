@@ -7,11 +7,13 @@
 // données sont effacées puis recréées autour de la date du jour, pour que la
 // démo ait toujours l'air vivante. Le mot de passe est conservé d'une remise à
 // neuf à l'autre ; il n'est généré qu'à la création et écrit dans
-// Identifiants/demo-identifiants.txt (dossier Orgaly, hors des dépôts git).
+// Identifiants/demo-identifiants.txt (dossier Orgaly dans OneDrive, hors des
+// dépôts git ; voir CREDENTIALS_FILE).
 //
 // Les adresses en @demo.myorgaly.fr ne reçoivent jamais d'e-mail (mailer.js).
 require('dotenv').config();
 const fs     = require('fs');
+const os     = require('os');
 const path   = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
@@ -24,7 +26,20 @@ const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
 
 const ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
 const EMPLOYEE_EMAIL = `sarah${DEMO_EMAIL_DOMAIN}`;
-const CREDENTIALS_FILE = path.join(__dirname, '..', '..', 'Identifiants', 'demo-identifiants.txt');
+// Depuis le 7 déc. 2026, le code vit dans C:\Orgaly-code, hors OneDrive : le
+// dossier Identifiants n'est plus forcément à côté du code. On le cherche à côté
+// du code (ancien rangement), puis dans le dossier Orgaly de OneDrive.
+// DEMO_CREDENTIALS_FILE (.env) permet d'imposer un autre chemin.
+const CREDENTIALS_FILE = (() => {
+  if (process.env.DEMO_CREDENTIALS_FILE) return process.env.DEMO_CREDENTIALS_FILE;
+  const candidates = [
+    path.join(__dirname, '..', '..', 'Identifiants', 'demo-identifiants.txt'),
+    path.join(os.homedir(), 'OneDrive', 'Documents', 'Orgaly', 'Identifiants', 'demo-identifiants.txt'),
+  ];
+  return candidates.find((f) => fs.existsSync(f))
+    || candidates.find((f) => fs.existsSync(path.dirname(f)))
+    || candidates[0];
+})();
 
 const COMPANY = {
   name: 'Pharmacie des Tilleuls (démo)',
