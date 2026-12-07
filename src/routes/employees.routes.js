@@ -27,6 +27,8 @@ router.delete('/me/timesheets/:timesheetId',   ctrl.deleteMyTimesheet);
 
 // Pointages en attente de validation, toute l'entreprise (tableau de bord)
 router.get   ('/timesheets/pending', isAdminOrManager, ctrl.getPendingTimesheets);
+// Pointages de l'équipe sur une semaine (page « Pointages », 7 déc. 2026)
+router.get   ('/timesheets/week', isAdminOrManager, ctrl.getWeekTimesheets);
 
 // ── Liste & fiche ──────────────────────────────────────
 router.get   ('/',    isAdminOrManager, ctrl.getEmployees);        // Liste tous les employés

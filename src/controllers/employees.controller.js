@@ -3,6 +3,7 @@ const { toLocalDateString } = require('../utils/date');
 const { syncSubscriptionQuantity } = require('../services/billing.service');
 const { setUserSites } = require('../services/sites.service');
 const { homeSql, visibleSql, NOT_YOURS } = require('../services/siteScope.service');
+const { listWeek } = require('../services/clock.service');
 
 // Multi-magasins (5 déc. 2026) : magasin principal du salarié (celui de
 // l'entreprise si site_id est vide) et magasins où il peut venir en renfort
@@ -29,6 +30,29 @@ const getPendingTimesheets = async (req, res) => {
       [companyId, req.scopeSiteId ?? null, req.user.id] // responsable : ses salariés, pas lui
     );
     res.json(result.rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
+// GET /api/employees/timesheets/week?from=AAAA-MM-JJ — page « Pointages »
+// (refonte du 7 déc. 2026) : pointages de l'équipe sur 7 jours à partir de
+// from (le lundi), avec les écarts au planning des journées scannées.
+// Gérant : toute l'entreprise ; responsable : son magasin.
+const getWeekTimesheets = async (req, res) => {
+  const from = String(req.query.from ?? '');
+  const day = new Date(`${from}T12:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== from) {
+    return res.status(400).json({ message: 'Semaine invalide.' });
+  }
+  try {
+    res.json(await listWeek({
+      companyId: req.user.companyId,
+      from,
+      scopeSiteId: req.scopeSiteId ?? null,
+      managerId: req.user.id,
+    }));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -732,4 +756,5 @@ module.exports = {
   deleteMyTimesheet,
   getMonthlySummary,
   getPendingTimesheets,
+  getWeekTimesheets,
 };

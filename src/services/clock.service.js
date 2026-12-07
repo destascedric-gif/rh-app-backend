@@ -346,6 +346,46 @@ const listAlerts = async ({ companyId, scopeSiteId = null, managerId = null }) =
   return alerts;
 };
 
+// Page « Pointages » du gérant (refonte du 7 déc. 2026, idée de Cédric) :
+// tous les pointages de l'équipe sur une semaine (lundi = from, 7 jours),
+// quelle que soit leur origine (QR ou tapés à la main) et leur statut.
+// Pour une journée scannée, les écarts avec le planning (cas choisis par le
+// gérant), avec seen = déjà marqué « Vu ». scopeSiteId : responsable d'un
+// magasin (pointages de son magasin, sans les siens), comme listAlerts.
+const listWeek = async ({ companyId, from, scopeSiteId = null, managerId = null }) => {
+  const cfg = (await db.query(
+    `SELECT clock_alert_minutes AS minutes, clock_alert_cases AS cases, qr_clock_enabled,
+            to_char(${PARIS_NOW}::date, 'YYYY-MM-DD') AS today,
+            to_char($2::date + 6, 'YYYY-MM-DD') AS "to"
+     FROM company WHERE id = $1`,
+    [companyId, from]
+  )).rows[0];
+  if (!cfg) return { from, to: from, today: null, qr: false, timesheets: [] };
+
+  const { rows } = await db.query(
+    `SELECT t.id, t.user_id, to_char(t.date, 'YYYY-MM-DD') AS date,
+            to_char(t.clock_in, 'HH24:MI') AS clock_in, to_char(t.clock_out, 'HH24:MI') AS clock_out,
+            t.break_minutes, t.note, t.status, t.source, t.site_id, t.alerts_seen,
+            to_char(s.start_time, 'HH24:MI') AS planned_start, to_char(s.end_time, 'HH24:MI') AS planned_end
+     FROM timesheets t
+     JOIN users u ON u.id = t.user_id
+     LEFT JOIN shifts s ON s.user_id = t.user_id AND s.date = t.date AND COALESCE(s.type, 'travail') = 'travail'
+     WHERE t.company_id = $1 AND t.date BETWEEN $2::date AND $2::date + 6
+       AND ($3::uuid IS NULL OR (COALESCE(t.site_id, ${homeSql('u')}) = $3::uuid AND u.id <> $4))
+     ORDER BY t.date, t.clock_in`,
+    [companyId, from, scopeSiteId, managerId]
+  );
+
+  const qr = Boolean(cfg.qr_clock_enabled);
+  const timesheets = rows.map(({ alerts_seen: seen, ...r }) => ({
+    ...r,
+    cases: qr && r.source === 'qr' && cfg.cases?.length
+      ? findCases(r, cfg).map((f) => ({ ...f, label: CASE_LABELS[f.key], seen: (seen || []).includes(f.key) }))
+      : [],
+  }));
+  return { from, to: cfg.to, today: cfg.today, qr, timesheets };
+};
+
 // « Vu » : ces écarts ne sont plus signalés pour cette journée
 const markSeen = async ({ companyId, scopeSiteId = null, managerId = null, timesheetId, cases }) => {
   const keys = (Array.isArray(cases) ? cases : []).filter((k) => ALERT_CASES.includes(k));
@@ -528,6 +568,6 @@ const adjustToClock = async ({ companyId, scopeSiteId = null, managerId = null, 
 
 module.exports = {
   ALERT_CASES, ALERT_MINUTES, CASE_LABELS, ClockError,
-  isQrClockEnabled, clockSites, renewCode, clockUrl, scan, undo, listAlerts, markSeen, summarize, rebuildDay,
+  isQrClockEnabled, clockSites, renewCode, clockUrl, scan, undo, listAlerts, listWeek, markSeen, summarize, rebuildDay,
   adjustToClock,
 };
