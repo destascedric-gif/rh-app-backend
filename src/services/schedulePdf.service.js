@@ -1,4 +1,5 @@
 const PDFDocument = require('pdfkit');
+const { getFrenchHolidays } = require('./leaves.service');
 
 // ─────────────────────────────────────────────────────────────
 // PDF du planning d'un mois (2 déc. 2026, demande de Cédric)
@@ -176,6 +177,10 @@ const prepare = (input) => {
   const inMonth = (s) => s.startsWith(monthPrefix);
   const years = [...new Set(days.map((s) => Number(s.slice(0, 4))))];
   const holidays = holidayNames(years, company.pentecost_monday_worked);
+  // Fériés où la boutique est fermée (les fériés ouverts sont des jours normaux)
+  const closedHolidays = new Set(years.flatMap((y) => [...getFrenchHolidays(y, {
+    pentecostMondayWorked: company.pentecost_monday_worked, openHolidays: company.open_holidays ?? [],
+  })]));
   const openDays = /^[01]{7}$/.test(company.open_days ?? '') ? company.open_days : '1111100';
 
   const shiftByKey = new Map();
@@ -189,11 +194,11 @@ const prepare = (input) => {
 
   // Semaines complètes : une semaine à cheval sur le mois d'avant ou d'après
   // n'est gardée que si elle contient au moins un jour du mois où la boutique
-  // est ouverte (jour férié non compté) ou où quelqu'un travaille. Ex. :
+  // est ouverte (férié fermé non compté) ou où quelqu'un travaille. Ex. :
   // novembre 2026 commence un dimanche férié → la semaine du 26 octobre,
   // vide pour ce mois, n'apparaît plus (remarque de Cédric, 4 déc. 2026).
   if (period === 'semaines') {
-    const useful = (d) => inMonth(d) && ((openDays[weekday(d)] === '1' && !holidays.has(d)) || someoneWorks(d));
+    const useful = (d) => inMonth(d) && ((openDays[weekday(d)] === '1' && !closedHolidays.has(d)) || someoneWorks(d));
     if (days.length > 7 && !inMonth(days[0]) && !days.slice(0, 7).some(useful)) days = days.slice(7);
     if (days.length > 7 && !inMonth(days[days.length - 1]) && !days.slice(-7).some(useful)) days = days.slice(0, -7);
   }

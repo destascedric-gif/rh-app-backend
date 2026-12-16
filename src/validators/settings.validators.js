@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { HOLIDAY_KEYS } = require('../services/leaves.service');
 
 // Nombre optionnel borné : '' ou null = champ ignoré. Les bornes basses sont
 // les minimums légaux (Code du travail) : une convention collective ou un
@@ -31,6 +32,10 @@ const updateSettingsSchema = z.object({
   teamScheduleVisible: z.boolean({ error: 'Valeur invalide.' }).optional(),
   // Lundi de Pentecôte = journée de solidarité (travaillé) plutôt que férié
   pentecostMondayWorked: z.boolean({ error: 'Valeur invalide.' }).optional(),
+  // Jours fériés où la boutique est ouverte (16 déc. 2026) ; les autres sont fermés
+  openHolidays: z.array(z.enum(HOLIDAY_KEYS, { error: 'Jour férié inconnu.' }), { error: 'Jours fériés invalides.' })
+    .max(HOLIDAY_KEYS.length)
+    .optional(),
   // Convention collective : IDCC à 4 chiffres (9999 = aucune), '' = effacer
   idcc: z.string({ error: 'IDCC invalide.' }).trim()
     .regex(/^(\d{4})?$/, 'L\'IDCC est un numéro à 4 chiffres (ex. 1996).')

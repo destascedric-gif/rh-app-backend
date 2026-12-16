@@ -22,7 +22,7 @@ const { DEMO_EMAIL_DOMAIN } = require('../src/config/mailer');
 const { toLocalDateString } = require('../src/utils/date');
 const { recomputeUsedLeave } = require('../src/services/leaveBalance.service');
 const { seedRecap } = require('./demo-recap');
-const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
+const { DEFAULT_LEAVE_ACCRUAL, getFrenchHolidays } = require('../src/services/leaves.service');
 
 const ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
 const EMPLOYEE_EMAIL = `sarah${DEMO_EMAIL_DOMAIN}`;
@@ -135,6 +135,8 @@ const main = async () => {
               -- par défaut, d'où des « Jour fermé » partout)
               open_days = '1111110',
               pentecost_monday_worked = DEFAULT,
+              -- Fériés : tous fermés (défaut), la pharmacie de démo ne fait pas de garde
+              open_holidays = DEFAULT,
               idcc = '1996', collective_agreement = 'Pharmacie d''officine'
        WHERE id = $6`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, companyId, DEFAULT_LEAVE_ACCRUAL]
@@ -202,6 +204,7 @@ const main = async () => {
   ];
   const onLeave = (who, date) => leaves.find((l) => l.status === 'approuvé' && l.who === who && date >= l.from && date <= l.to);
 
+  const closedHoliday = (day) => getFrenchHolidays(Number(day.slice(0, 4))).has(day);
   for (let w = 0; w < 8; w++) {
     const monday = addDays(firstMonday, w * 7);
     for (let d = 0; d < 6; d++) {
@@ -217,6 +220,8 @@ const main = async () => {
           );
           continue;
         }
+        // Jour férié (tous fermés à la pharmacie de démo) : ni travail ni repos
+        if (closedHoliday(iso(date))) continue;
         let code = p.week[(d + w) % 6];
         if (HALF_DAYS[code] && p.overtime.includes(w)) code = 'O';
         if (code === 'R') {

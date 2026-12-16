@@ -9,36 +9,49 @@
 // Jours ouvrés de congés payés acquis par mois (minimum légal)
 const DEFAULT_LEAVE_ACCRUAL = 2.08;
 
-// Jours fériés français (métropole). Le lundi de Pentecôte est férié, sauf
-// si l'entreprise en fait sa journée de solidarité (réglage
-// company.pentecost_monday_worked) : c'est alors un jour travaillé normal.
-const getFrenchHolidays = (year, { pentecostMondayWorked = false } = {}) => {
-  const holidays = [
-    `${year}-01-01`, // Jour de l'an
-    `${year}-05-01`, // Fête du Travail
-    `${year}-05-08`, // Victoire 1945
-    `${year}-07-14`, // Fête Nationale
-    `${year}-08-15`, // Assomption
-    `${year}-11-01`, // Toussaint
-    `${year}-11-11`, // Armistice
-    `${year}-12-25`, // Noël
-  ];
+// Les 11 jours fériés (métropole), avec la clé du réglage « ouvert / fermé »
+// de l'entreprise (company.open_holidays, 16 déc. 2026). Même liste que
+// frontend-propre/src/utils/holidays.js.
+const HOLIDAY_KEYS = [
+  'jour_an', 'lundi_paques', 'fete_travail', 'victoire_1945', 'ascension', 'lundi_pentecote',
+  'fete_nationale', 'assomption', 'toussaint', 'armistice', 'noel',
+];
 
+// Liste datée des jours fériés d'une année : [{ key, date, name }], triée.
+// Le lundi de Pentecôte est férié, sauf si l'entreprise en fait sa journée
+// de solidarité (company.pentecost_monday_worked) : jour travaillé normal.
+const frenchHolidayList = (year, { pentecostMondayWorked = false } = {}) => {
   // Calcul Pâques (algorithme de Meeus/Jones/Butcher)
-  const easterDate = getEasterDate(year);
-  const easterMs   = easterDate.getTime();
-  const ascension  = new Date(easterMs + 39 * 86400000);
-  const lundiPentecote = new Date(easterMs + 50 * 86400000);
-  const lundiPaques = new Date(easterMs + 86400000);
-
-  holidays.push(
-    lundiPaques.toISOString().slice(0, 10),
-    ascension.toISOString().slice(0, 10),
-  );
-  if (!pentecostMondayWorked) holidays.push(lundiPentecote.toISOString().slice(0, 10));
-
-  return new Set(holidays);
+  const easterMs = getEasterDate(year).getTime();
+  const afterEaster = (days) => new Date(easterMs + days * 86400000).toISOString().slice(0, 10);
+  const list = [
+    { key: 'jour_an',         date: `${year}-01-01`, name: "Jour de l'an" },
+    { key: 'lundi_paques',    date: afterEaster(1),  name: 'Lundi de Pâques' },
+    { key: 'fete_travail',    date: `${year}-05-01`, name: 'Fête du Travail' },
+    { key: 'victoire_1945',   date: `${year}-05-08`, name: 'Victoire 1945' },
+    { key: 'ascension',       date: afterEaster(39), name: 'Ascension' },
+    { key: 'lundi_pentecote', date: afterEaster(50), name: 'Lundi de Pentecôte' },
+    { key: 'fete_nationale',  date: `${year}-07-14`, name: 'Fête nationale' },
+    { key: 'assomption',      date: `${year}-08-15`, name: 'Assomption' },
+    { key: 'toussaint',       date: `${year}-11-01`, name: 'Toussaint' },
+    { key: 'armistice',       date: `${year}-11-11`, name: 'Armistice' },
+    { key: 'noel',            date: `${year}-12-25`, name: 'Noël' },
+  ];
+  return list
+    .filter((h) => !(pentecostMondayWorked && h.key === 'lundi_pentecote'))
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
 };
+
+// Jours fériés CHÔMÉS de l'entreprise (dates 'AAAA-MM-JJ').
+// openHolidays : clés des fériés où la boutique est ouverte (Paramètres →
+// Planning → Jours fériés). Un férié ouvert est un jour normal pour les
+// congés : un congé posé ce jour-là compte (service-public.fr F682). Sans
+// openHolidays : tous les fériés (affichage, IA).
+const getFrenchHolidays = (year, { pentecostMondayWorked = false, openHolidays = [] } = {}) => new Set(
+  frenchHolidayList(year, { pentecostMondayWorked })
+    .filter((h) => !openHolidays.includes(h.key))
+    .map((h) => h.date)
+);
 
 const getEasterDate = (year) => {
   const a = year % 19;
@@ -65,7 +78,9 @@ const getEasterDate = (year) => {
 
 /**
  * Calcule le nombre de jours ouvrés entre deux dates (inclus)
- * En excluant les samedis, dimanches et jours fériés français
+ * En excluant les samedis, dimanches et jours fériés chômés (fermés) de
+ * l'entreprise : un férié où la boutique est ouverte compte comme un jour
+ * de congé (holidayOptions.openHolidays)
  */
 const countWorkingDays = (startDate, endDate, holidayOptions = {}) => {
   const start    = new Date(startDate);
@@ -127,4 +142,6 @@ const computeLegalBalance = (hireDate, year, accrualPerMonth = DEFAULT_LEAVE_ACC
   return Math.min(months * accrualPerMonth, accrualPerMonth * 12);
 };
 
-module.exports = { countWorkingDays, computeLegalBalance, getFrenchHolidays, DEFAULT_LEAVE_ACCRUAL };
+module.exports = {
+  countWorkingDays, computeLegalBalance, getFrenchHolidays, frenchHolidayList, HOLIDAY_KEYS, DEFAULT_LEAVE_ACCRUAL,
+};

@@ -51,16 +51,18 @@ const toRanges = (startMin, values) => {
  * @param {object[]} p.history     cases de l'historique [{ userId, date, type, startTime, endTime, breaks }]
  * @param {string[]} p.weeks       lundis des semaines d'historique à étudier
  * @param {Set}      p.holidays    jours fériés 'AAAA-MM-JJ'
+ * @param {Set}      [p.closedHolidays] ceux où la boutique est fermée (défaut : tous)
  * @param {string}   p.openDays    '1111110' (lundi → dimanche)
  * @param {object[]} p.templates   horaires types [{ name, startTime, endTime }]
  */
-const computeHabits = ({ employees, history, weeks, holidays, openDays, templates }) => {
+const computeHabits = ({ employees, history, weeks, holidays, closedHolidays = holidays, openDays, templates }) => {
   const byKey = new Map(history.map((s) => [`${s.userId}|${s.date}`, s]));
   // Une semaine est « planifiée » si l'entreprise y a posé au moins une case
   const plannedWeeks = weeks.filter((w) => history.some((s) => s.date >= w && s.date <= addDays(w, 6)));
   const isOpen = (iso) => openDays[weekdayOf(iso)] === '1';
-  // Semaine inhabituelle pour toute l'équipe : un jour férié tombe un jour d'ouverture
-  const holidayWeek = (w) => [...Array(7)].some((_, i) => holidays.has(addDays(w, i)) && isOpen(addDays(w, i)));
+  // Semaine inhabituelle pour toute l'équipe : un jour férié où la boutique
+  // est fermée tombe un jour d'ouverture (moins d'heures, non récupérées)
+  const holidayWeek = (w) => [...Array(7)].some((_, i) => closedHolidays.has(addDays(w, i)) && isOpen(addDays(w, i)));
 
   // ── Habitudes de chaque personne ──
   const people = employees.map((e) => {

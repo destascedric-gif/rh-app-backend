@@ -3,9 +3,13 @@ const { computeLegalBalance, getFrenchHolidays, DEFAULT_LEAVE_ACCRUAL } = requir
 const { toLocalDateString } = require('../utils/date');
 
 // Réglages de l'entreprise qui changent la liste des jours fériés
+// (lundi de Pentecôte travaillé, fériés où la boutique est ouverte)
 const getHolidayOptions = async (companyId) => {
-  const r = await db.query('SELECT pentecost_monday_worked FROM company WHERE id = $1', [companyId]);
-  return { pentecostMondayWorked: Boolean(r.rows[0]?.pentecost_monday_worked) };
+  const r = await db.query('SELECT pentecost_monday_worked, open_holidays FROM company WHERE id = $1', [companyId]);
+  return {
+    pentecostMondayWorked: Boolean(r.rows[0]?.pentecost_monday_worked),
+    openHolidays: r.rows[0]?.open_holidays ?? [],
+  };
 };
 
 // Calcule (et persiste au passage) le solde de Congés payés d'un employé
@@ -120,7 +124,7 @@ const recomputeAccruedLeave = async (companyId, accrualPerMonth) => {
 
 // Recalcule les jours pris de tous les employés d'une entreprise, pour
 // toutes les années déjà calculées : après un changement de la liste des
-// jours fériés (lundi de Pentecôte travaillé ou non).
+// jours fériés (lundi de Pentecôte travaillé ou non, férié ouvert ou fermé).
 const recomputeCompanyUsedLeave = async (companyId) => {
   const rows = await db.query(
     'SELECT DISTINCT user_id, year FROM leave_balances WHERE company_id = $1',

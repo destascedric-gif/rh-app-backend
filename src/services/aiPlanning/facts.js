@@ -55,7 +55,8 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
   const company = (await q.query(
     `SELECT id, name, COALESCE(open_days, '1111100') AS open_days,
             COALESCE(manager_in_schedule, FALSE) AS manager_in_schedule,
-            COALESCE(pentecost_monday_worked, FALSE) AS pentecost_monday_worked
+            COALESCE(pentecost_monday_worked, FALSE) AS pentecost_monday_worked,
+            COALESCE(open_holidays, '{}') AS open_holidays
      FROM company WHERE id = $1`,
     [companyId]
   )).rows[0];
@@ -104,9 +105,15 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
   const historyEnd = addDays(rangeStart, -1);
 
   const years = new Set([historyStart, rangeEnd].map((d) => Number(d.slice(0, 4))));
+  // Tous les jours fériés, et ceux où la boutique est fermée (Paramètres →
+  // Planning → Jours fériés, 16 déc. 2026) : un férié fermé est un jour fermé
   const holidays = new Set();
-  years.forEach((y) => getFrenchHolidays(y, { pentecostMondayWorked: company.pentecost_monday_worked })
-    .forEach((d) => holidays.add(d)));
+  const closedHolidays = new Set();
+  years.forEach((y) => {
+    getFrenchHolidays(y, { pentecostMondayWorked: company.pentecost_monday_worked }).forEach((d) => holidays.add(d));
+    getFrenchHolidays(y, { pentecostMondayWorked: company.pentecost_monday_worked, openHolidays: company.open_holidays })
+      .forEach((d) => closedHolidays.add(d));
+  });
 
   const allSlots = await readSlots(q, companyId, historyStart, rangeEnd, site);
   const known = new Set(employees.map((e) => e.id));
@@ -120,8 +127,10 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
       date: d,
       weekday: weekdayOf(d),
       inMonth: d >= first && d <= last,
-      open: company.open_days[weekdayOf(d)] === '1',
+      open: company.open_days[weekdayOf(d)] === '1' && !closedHolidays.has(d),
       holiday: holidays.has(d),
+      // Férié fermé un jour d'ouverture habituel : ni travail, ni repos
+      holidayClosed: closedHolidays.has(d) && company.open_days[weekdayOf(d)] === '1',
     });
   }
 
@@ -148,7 +157,7 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
   )).rows.map((r) => ({ jobTitles: r.job_titles.map((t) => t.trim()), min: Number(r.min_count), when: r.scope }));
 
   const habits = computeHabits({
-    employees, history, weeks, holidays, openDays: company.open_days, templates,
+    employees, history, weeks, holidays, closedHolidays, openDays: company.open_days, templates,
   });
 
   return {

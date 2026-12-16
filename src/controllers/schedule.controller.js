@@ -537,7 +537,7 @@ const getSchedulePdf = async (req, res) => {
 
   // Ouvert à toutes les entreprises (choix de Cédric, 2 déc. 2026)
   const company = (await db.query(
-    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work,
+    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.open_holidays, c.meetings_count_as_work,
             c.multi_site_enabled
      FROM company c WHERE c.id = $1`,
     [companyId]

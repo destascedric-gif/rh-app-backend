@@ -2,7 +2,7 @@ const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { weeklyExtras } = require('./payroll.service');
 const { getMeetingExtraMinutesByDay } = require('./meetingHours.service');
-const { getFrenchHolidays } = require('./leaves.service');
+const { getFrenchHolidays, frenchHolidayList } = require('./leaves.service');
 const { getHolidayOptions } = require('./leaveBalance.service');
 const { siteContext } = require('./sites.service');
 
@@ -14,7 +14,9 @@ const { siteContext } = require('./sites.service');
 //     (lundi → dimanche) qui se terminent dans le mois, comme l'ancienne paie ;
 //   - absences du mois civil : d'après le planning et les congés validés ;
 //   - primes, acomptes et remarques saisis par le gérant ;
-//   - entrées et sorties du mois (date d'embauche, date de départ).
+//   - entrées et sorties du mois (date d'embauche, date de départ) ;
+//   - jours fériés (16 déc. 2026) : fermés (chômés, payés, non récupérables)
+//     ou ouverts, et les heures faites un jour férié, salarié par salarié.
 // Le même objet sert à l'écran, au PDF, au fichier Excel et à la copie
 // gardée à l'envoi (payroll_recaps.data) : ne changer sa forme qu'avec soin,
 // les anciennes copies doivent toujours se relire (diffRecaps).
@@ -136,13 +138,31 @@ const ABSENCE_COLUMNS = [
   { key: 'autre',         header: 'Autres absences (j calendaires)' },
 ];
 
+// Heures faites un jour férié : « Férié travaillé : 14 juil. (Fête nationale), 7 h »
+const holidayWorkedText = (h) => (h.mayDay
+  ? `1er mai travaillé : ${fmtHours(h.hours)}, payé double (art. L3133-6)`
+  : `Férié travaillé : ${shortDate(h.date)} (${h.name}), ${fmtHours(h.hours)}`);
+
+// Fériés du mois (un jour d'ouverture habituel), pour la note au comptable :
+// « Noël (25 déc.) : boutique fermée, jour chômé et payé » ; '' sans férié
+const holidaysNote = (holidays = []) => {
+  if (!holidays.length) return '';
+  const closed = holidays.filter((h) => !h.open);
+  const open = holidays.filter((h) => h.open);
+  const list = (l) => l.map((h) => `${h.name} (${shortDate(h.date)})`).join(', ');
+  const parts = [];
+  if (closed.length) parts.push(`${closed.length > 1 ? 'Jours fériés chômés' : 'Jour férié chômé'}, boutique fermée : ${list(closed)}. Non travaillé, payé, ni repos ni absence ; heures non récupérables (art. L3133-2 et L3133-3)`);
+  if (open.length) parts.push(`${open.length > 1 ? 'Jours fériés' : 'Jour férié'} où la boutique est ouverte : ${list(open)}. Heures travaillées dans « Remarques » ; un congé payé ce jour-là compte`);
+  return `${parts.join('. ')}.`;
+};
+
 const absenceText = (a) => `${a.label} · ${String(a.days).replace('.', ',')} j${a.unit === 'ouvres' ? ` ouvré${a.days > 1 ? 's' : ''}` : ''} (${rangesLabel(a.ranges)})`;
 
 // ── Calcul ──────────────────────────────────────────────────────────────
 
 const loadCompany = async (companyId) => (await db.query(
   `SELECT name, siret, address, postal_code, city, idcc, collective_agreement,
-          default_weekly_hours, overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
+          default_weekly_hours, open_days, overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
           accountant_firm, accountant_email, accountant_contact, recap_reminder
    FROM company WHERE id = $1`,
   [companyId]
@@ -201,9 +221,18 @@ const computeRecap = async (companyId, year, month) => {
     byUser.set(s.user_id, list);
   }
 
-  // Jours fériés (jours ouvrés des congés payés et RTT)
+  // Jours fériés chômés de l'entreprise (jours ouvrés des congés payés et
+  // RTT) : un férié où la boutique est ouverte compte comme un jour normal
   const holidayOptions = await getHolidayOptions(companyId);
   const holidays = getFrenchHolidays(year, holidayOptions);
+  // Fériés du mois, ouverts ou fermés (un férié tombé un jour de fermeture
+  // habituelle, ex. un dimanche, ne change rien : pas listé)
+  const openDays = company.open_days || '1111100';
+  const weekdayIdx = (d) => (new Date(`${d}T12:00:00`).getDay() + 6) % 7;
+  const monthHolidays = frenchHolidayList(year, holidayOptions)
+    .filter((h) => h.date >= monthStart && h.date <= monthEnd)
+    .map((h) => ({ date: h.date, name: h.name, open: holidayOptions.openHolidays.includes(h.key) }));
+  const holidayByDate = new Map(monthHolidays.map((h) => [h.date, h]));
   const isWorkingDay = (d) => {
     const dow = new Date(`${d}T12:00:00`).getDay();
     return dow !== 0 && dow !== 6 && !holidays.has(d);
@@ -291,6 +320,14 @@ const computeRecap = async (companyId, year, month) => {
         };
       });
 
+    // Heures faites un jour férié (ouvert, ou fermé mais quand même planifié) :
+    // au comptable de voir la majoration éventuelle (convention) ; le 1er mai
+    // travaillé est payé double (article L3133-6 du Code du travail)
+    const holidaysWorked = Object.entries(minutesByDay)
+      .filter(([day, m]) => m > 0 && day >= monthStart && day <= monthEnd && holidayByDate.has(day))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([day, m]) => ({ date: day, name: holidayByDate.get(day).name, hours: round2(m / 60), mayDay: day.slice(5) === '05-01' }));
+
     const entry = hire && hire >= monthStart && hire <= monthEnd ? hire : null;
     const exit = dep && dep >= monthStart && dep <= monthEnd ? dep : null;
     const siteId = ctx ? ctx.effective(u.site_id ?? null) : null;
@@ -312,6 +349,7 @@ const computeRecap = async (companyId, year, month) => {
       overtime: { tier1: round2(extras.tier1), tier2: round2(extras.tier2) },
       complementary: { low: round2(extras.complementaryLow), high: round2(extras.complementaryHigh) },
       absences,
+      holidaysWorked,
       items: userItems.map((i) => ({
         id: i.id, kind: i.kind, label: i.label || null,
         amount: i.amount === null ? null : Number(i.amount), note: i.note || null,
@@ -370,6 +408,8 @@ const computeRecap = async (companyId, year, month) => {
       complementaryLow: 10, complementaryHigh: 25,
     },
     sites,
+    // Fériés du mois tombés un jour d'ouverture habituel : fermé = chômé
+    holidays: monthHolidays.filter((h) => openDays[weekdayIdx(h.date)] === '1'),
     employees,
     totals: {
       hours: sum((e) => e.hours),
@@ -428,6 +468,11 @@ const diffRecaps = (before, after) => {
     push(e, 'Remarques', kindText(o, 'remarque'), kindText(e, 'remarque'));
     push(e, 'Entrée', o.entry ? shortDate(o.entry) : 'aucune', e.entry ? shortDate(e.entry) : 'aucune');
     push(e, 'Sortie', o.exit ? shortDate(o.exit) : 'aucune', e.exit ? shortDate(e.exit) : 'aucune');
+    // Copies envoyées avant le 16 déc. 2026 : pas de fériés, rien à comparer
+    if (o.holidaysWorked) {
+      push(e, 'Fériés travaillés', o.holidaysWorked.map(holidayWorkedText).join(' ; ') || 'aucun',
+        (e.holidaysWorked ?? []).map(holidayWorkedText).join(' ; ') || 'aucun');
+    }
   }
   for (const o of before.employees) {
     if (!newById.has(o.id)) changes.push({ userId: o.id, name: name(o), field: 'Salarié', before: 'dans le récap', after: 'retiré du récap' });
@@ -438,5 +483,6 @@ const diffRecaps = (before, after) => {
 module.exports = {
   computeRecap, diffRecaps, weeksOfMonth, parseMonth, monthKey, monthLabel,
   fmtHours, fmtDecimal, fmtEuros, shortDate, longDate, rangeLabel, rangesLabel, absenceText, itemText,
+  holidayWorkedText, holidaysNote,
   ABSENCE_COLUMNS, MONTHS,
 };

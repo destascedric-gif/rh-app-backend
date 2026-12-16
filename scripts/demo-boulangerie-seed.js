@@ -25,7 +25,11 @@ const { DEMO_EMAIL_DOMAIN } = require('../src/config/mailer');
 const { toLocalDateString } = require('../src/utils/date');
 const { recomputeUsedLeave } = require('../src/services/leaveBalance.service');
 const { seedRecap } = require('./demo-recap');
-const { DEFAULT_LEAVE_ACCRUAL } = require('../src/services/leaves.service');
+const { DEFAULT_LEAVE_ACCRUAL, getFrenchHolidays, HOLIDAY_KEYS } = require('../src/services/leaves.service');
+
+// Jours fériés : la boulangerie ouvre, sauf le 1er janvier, le 1er mai et Noël
+const OPEN_HOLIDAYS = HOLIDAY_KEYS.filter((k) => !['jour_an', 'fete_travail', 'noel'].includes(k));
+const closedHoliday = (day) => getFrenchHolidays(Number(day.slice(0, 4)), { openHolidays: OPEN_HOLIDAYS }).has(day);
 const { clockSites, rebuildDay } = require('../src/services/clock.service');
 
 const PHARMACY_ADMIN_EMAIL = `gerant${DEMO_EMAIL_DOMAIN}`;
@@ -133,26 +137,26 @@ const main = async () => {
               overtime_tier2_threshold_hours = DEFAULT,
               manager_in_schedule = DEFAULT, meetings_count_as_work = DEFAULT,
               team_schedule_visible = DEFAULT, open_days = $9,
-              pentecost_monday_worked = DEFAULT,
+              pentecost_monday_worked = DEFAULT, open_holidays = $10,
               idcc = '0843', collective_agreement = 'Boulangerie-pâtisserie (entreprises artisanales)',
               multi_site_enabled = TRUE, ai_planning_enabled = TRUE,
               qr_clock_enabled = TRUE, clock_alert_minutes = DEFAULT, clock_alert_cases = DEFAULT,
               clock_pause_scan = DEFAULT
        WHERE id = $7`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
-       companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
+       companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days, OPEN_HOLIDAYS]
     );
     console.log('Démo boulangerie existante : données remises à neuf.');
   } else {
     companyId = (await db.query(
       `INSERT INTO company (name, address, postal_code, city, sector, siret, plan, leave_accrual_per_month,
                            idcc, collective_agreement, open_days,
-                           multi_site_enabled, ai_planning_enabled, qr_clock_enabled)
+                           multi_site_enabled, ai_planning_enabled, qr_clock_enabled, open_holidays)
        VALUES ($1, $2, $3, $4, $5, $6, 'pro', $7, '0843', 'Boulangerie-pâtisserie (entreprises artisanales)', $8,
-               TRUE, TRUE, TRUE)
+               TRUE, TRUE, TRUE, $9)
        RETURNING id`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
-       DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
+       DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days, OPEN_HOLIDAYS]
     )).rows[0].id;
     adminId = (await db.query(
       `INSERT INTO users (company_id, first_name, last_name, email, password_hash, role, invite_accepted,
@@ -238,6 +242,7 @@ const main = async () => {
       for (const p of TEAM) {
         const code = p.weeks[w % 2][d];
         if (code === '-') continue; // magasin fermé
+        if (closedHoliday(iso(date))) continue; // férié fermé : ni travail ni repos
         const away = code !== code.toUpperCase(); // jour dans l'autre magasin
         const leave = onLeave(p.first, date);
         if (leave) {

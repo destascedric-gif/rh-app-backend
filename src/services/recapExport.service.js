@@ -1,7 +1,7 @@
 const PDFDocument = require('pdfkit');
 const { buildXlsx } = require('../utils/xlsx');
 const {
-  fmtDecimal, fmtEuros, shortDate, longDate, rangesLabel, ABSENCE_COLUMNS,
+  fmtDecimal, fmtEuros, shortDate, longDate, rangesLabel, ABSENCE_COLUMNS, holidayWorkedText, holidaysNote,
 } = require('./payrollRecap.service');
 const { frDate } = require('../utils/date');
 
@@ -46,6 +46,7 @@ const remarksOf = (e) => {
   if (e.exit) out.push(`Sortie le ${shortDate(e.exit)} (dernier jour)`);
   for (const i of e.items.filter((x) => x.kind === 'remarque')) if (i.note) out.push(i.note);
   for (const a of e.absences) if (a.note) out.push(`${a.label} : ${a.note}`);
+  for (const h of e.holidaysWorked ?? []) out.push(holidayWorkedText(h));
   return out;
 };
 const sumAmounts = (list) => list.reduce((s, i) => s + (i.amount || 0), 0);
@@ -224,7 +225,8 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
   const notes = [
     'Heures en décimales : 201,50 = 201 h 30. Heures travaillées et heures supplémentaires comptées semaine par semaine (du lundi au dimanche), d\'après le planning.',
     `HS = heures supplémentaires : au-delà de 35 h par semaine (+${r.tier1} % jusqu'à ${String(r.threshold).replace('.', ',')} h, +${r.tier2} % au-delà). HC = heures complémentaires (temps partiel) : au-delà de la durée du contrat, +10 % jusqu'à un dixième de cette durée, +25 % au-delà. Les heures prévues au contrat au-delà de 35 h (contrat de 39 h par exemple) ne sont pas dans les colonnes HS : elles sont déjà dans le salaire mensuel.`,
-    'Congés payés et RTT en jours ouvrés (du lundi au vendredi, hors jours fériés) ; autres absences en jours calendaires. Primes : montants bruts. Acomptes : montants nets déjà versés, à déduire du salaire.',
+    'Congés payés et RTT en jours ouvrés (du lundi au vendredi, hors jours fériés où la boutique est fermée) ; autres absences en jours calendaires. Primes : montants bruts. Acomptes : montants nets déjà versés, à déduire du salaire.',
+    ...(holidaysNote(data.holidays) ? [holidaysNote(data.holidays)] : []),
     'Ce document n\'est pas un bulletin de paie : il rassemble les éléments variables du mois pour l\'établissement de la paie par l\'expert-comptable.',
   ];
   doc.font('Helvetica').fontSize(7.5);
@@ -339,7 +341,8 @@ const buildRecapXlsx = (data, meta = {}) => {
     [{ v: 'Heures en décimales : 201,50 = 201 h 30. Heures et heures supplémentaires comptées semaine par semaine (du lundi au dimanche) ; une semaine compte dans le mois où elle se termine.', s: 'muted' }],
     [{ v: `Heures supplémentaires : au-delà de 35 h par semaine, +${r.tier1} % jusqu'à ${String(r.threshold).replace('.', ',')} h, +${r.tier2} % au-delà. Heures complémentaires (temps partiel) : au-delà de la durée du contrat, +10 % jusqu'à un dixième de cette durée, +25 % au-delà.`, s: 'muted' }],
     [{ v: 'Les heures prévues au contrat au-delà de 35 h (contrat de 39 h par exemple) ne sont pas dans les colonnes des heures supplémentaires : elles sont déjà dans le salaire mensuel.', s: 'muted' }],
-    [{ v: 'Congés payés et RTT en jours ouvrés (du lundi au vendredi, hors jours fériés) ; autres absences en jours calendaires. Les dates exactes sont dans la colonne « Dates des absences ».', s: 'muted' }],
+    [{ v: 'Congés payés et RTT en jours ouvrés (du lundi au vendredi, hors jours fériés où la boutique est fermée) ; autres absences en jours calendaires. Les dates exactes sont dans la colonne « Dates des absences ».', s: 'muted' }],
+    ...(holidaysNote(data.holidays) ? [[{ v: holidaysNote(data.holidays), s: 'muted' }]] : []),
     [{ v: 'Primes : montants bruts. Acomptes : montants nets déjà versés au salarié, à déduire du salaire du mois.', s: 'muted' }],
     [{ v: 'Ce fichier n\'est pas un bulletin de paie : il rassemble les éléments variables du mois pour l\'établissement de la paie. Préparé avec Orgaly (myorgaly.fr).', s: 'muted' }],
   ];

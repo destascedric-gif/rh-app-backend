@@ -10,7 +10,7 @@ const getSettings = async (req, res) => {
       `SELECT name, sector, default_weekly_hours, leave_accrual_per_month,
               overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
               primary_color, manager_in_schedule, meetings_count_as_work, team_schedule_visible,
-              open_days, pentecost_monday_worked, idcc, collective_agreement,
+              open_days, pentecost_monday_worked, open_holidays, idcc, collective_agreement,
               ai_planning_enabled, multi_site_enabled, qr_clock_enabled, clock_pause_scan
        FROM company WHERE id = $1`,
       [companyId]
@@ -48,12 +48,12 @@ const updateSettings = async (req, res) => {
     defaultWeeklyHours, leaveAccrualPerMonth,
     overtimeTier1Rate, overtimeTier2Rate, overtimeTier2ThresholdHours,
     primaryColor, managerInSchedule, meetingsCountAsWork, teamScheduleVisible, openDays,
-    pentecostMondayWorked, idcc, collectiveAgreement, managerJobTitle,
+    pentecostMondayWorked, idcc, collectiveAgreement, managerJobTitle, openHolidays,
   } = req.body;
 
   try {
     const before = await db.query(
-      'SELECT leave_accrual_per_month, pentecost_monday_worked FROM company WHERE id = $1', [companyId]
+      'SELECT leave_accrual_per_month, pentecost_monday_worked, open_holidays FROM company WHERE id = $1', [companyId]
     );
 
     const result = await db.query(
@@ -71,16 +71,19 @@ const updateSettings = async (req, res) => {
          pentecost_monday_worked        = COALESCE($12, pentecost_monday_worked),
          -- Convention : absent = inchangé, chaîne vide = effacé
          idcc                 = CASE WHEN $13::text IS NULL THEN idcc ELSE NULLIF($13, '') END,
-         collective_agreement = CASE WHEN $14::text IS NULL THEN collective_agreement ELSE NULLIF($14, '') END
+         collective_agreement = CASE WHEN $14::text IS NULL THEN collective_agreement ELSE NULLIF($14, '') END,
+         -- Fériés ouverts : liste triée, sans doublon (absent = inchangé)
+         open_holidays = CASE WHEN $15::text[] IS NULL THEN open_holidays
+                              ELSE ARRAY(SELECT DISTINCT x FROM unnest($15::text[]) AS x ORDER BY x) END
        WHERE id = $7
        RETURNING default_weekly_hours, leave_accrual_per_month,
                  overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
                  primary_color, manager_in_schedule, meetings_count_as_work, team_schedule_visible,
-                 open_days, pentecost_monday_worked, idcc, collective_agreement`,
+                 open_days, pentecost_monday_worked, open_holidays, idcc, collective_agreement`,
       [defaultWeeklyHours, leaveAccrualPerMonth, overtimeTier1Rate, overtimeTier2Rate,
        overtimeTier2ThresholdHours, primaryColor, companyId, managerInSchedule, meetingsCountAsWork,
        teamScheduleVisible, openDays, pentecostMondayWorked,
-       idcc ?? null, collectiveAgreement ?? null]
+       idcc ?? null, collectiveAgreement ?? null, openHolidays ?? null]
     );
 
     if (result.rows.length === 0) {
@@ -103,7 +106,11 @@ const updateSettings = async (req, res) => {
 
     // Lundi de Pentecôte férié ↔ travaillé : un congé posé ce jour-là
     // coûte un jour ou non, les jours pris sont donc recalculés
-    if (result.rows[0].pentecost_monday_worked !== before.rows[0]?.pentecost_monday_worked) {
+    // Idem pour un férié qui passe d'ouvert à fermé (ou l'inverse) : un congé
+    // posé un férié ouvert compte, pas un congé posé un férié fermé
+    const holidaysChanged = [...(result.rows[0].open_holidays ?? [])].sort().join(',')
+      !== [...(before.rows[0]?.open_holidays ?? [])].sort().join(',');
+    if (result.rows[0].pentecost_monday_worked !== before.rows[0]?.pentecost_monday_worked || holidaysChanged) {
       await recomputeCompanyUsedLeave(companyId);
     }
 

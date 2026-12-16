@@ -78,11 +78,15 @@ const checkPlanning = ({ facts, proposal = [] }) => {
   // ── 2. Règles de la journée ──
   const dayInfo = new Map(facts.days.map((d) => [d.date, d]));
   for (const s of planning) {
+    // Férié fermé : ni travail ni repos (le compter en repos pénaliserait le salarié)
+    if (s.type === 'repos' && dayInfo.get(s.date)?.holidayClosed && proposal.includes(s)) {
+      add('bloquant', 'repos_ferie_ferme', `${name(s.userId)} : pas de repos le ${frenchDate(s.date)}, jour férié où la boutique est fermée (laisser vide).`, { userId: s.userId, date: s.date });
+    }
     if (s.type !== 'travail' || s.elsewhere) continue; // un autre magasin : pas ce planning
     const where = { userId: s.userId, date: s.date };
     const info = dayInfo.get(s.date);
-    if (info && !info.open) add('avertissement', 'jour_ferme', `${name(s.userId)} travaille le ${frenchDate(s.date)}, un jour fermé.`, where);
-    if (info && info.holiday && info.open) add('avertissement', 'jour_ferie', `${name(s.userId)} travaille le ${frenchDate(s.date)}, jour férié.`, where);
+    if (info?.holidayClosed) add('avertissement', 'jour_ferie_ferme', `${name(s.userId)} travaille le ${frenchDate(s.date)}, jour férié où la boutique est fermée.`, where);
+    else if (info && !info.open) add('avertissement', 'jour_ferme', `${name(s.userId)} travaille le ${frenchDate(s.date)}, un jour fermé.`, where);
 
     if (people.get(s.userId)?.isManager) continue; // le gérant n'est pas soumis aux mêmes règles
     const worked = workedMinutes(s);
@@ -143,7 +147,8 @@ const checkPlanning = ({ facts, proposal = [] }) => {
   // ── 4. Règles de présence par poste (fixées par le gérant) et écarts à l'habitude ──
   const staffing = facts.habits?.staffing || [];
   for (const d of facts.days) {
-    if (!d.inMonth || !d.open || d.holiday) continue;
+    // Férié ouvert : les règles de présence s'appliquent comme un autre jour
+    if (!d.inMonth || !d.open) continue;
     const usual = staffing[d.weekday];
     const workers = planning.filter((s) => s.date === d.date && s.type === 'travail' && !s.elsewhere);
 
@@ -170,7 +175,7 @@ const checkPlanning = ({ facts, proposal = [] }) => {
       }
     }
 
-    if (usual?.usualPeople && workers.length < usual.usualPeople) {
+    if (!d.holiday && usual?.usualPeople && workers.length < usual.usualPeople) {
       add('info', 'moins_que_habitude', `Le ${frenchDate(d.date)} : ${workers.length} personne(s), d'habitude ${usual.usualPeople}.`, { date: d.date });
     }
   }
