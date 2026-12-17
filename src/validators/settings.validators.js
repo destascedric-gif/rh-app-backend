@@ -32,9 +32,16 @@ const updateSettingsSchema = z.object({
   teamScheduleVisible: z.boolean({ error: 'Valeur invalide.' }).optional(),
   // Lundi de Pentecôte = journée de solidarité (travaillé) plutôt que férié
   pentecostMondayWorked: z.boolean({ error: 'Valeur invalide.' }).optional(),
-  // Jours fériés où la boutique est ouverte (16 déc. 2026) ; les autres sont fermés
-  openHolidays: z.array(z.enum(HOLIDAY_KEYS, { error: 'Jour férié inconnu.' }), { error: 'Jours fériés invalides.' })
-    .max(HOLIDAY_KEYS.length)
+  // Jours fériés (16-17 déc. 2026) : par magasin (null = principal) et par
+  // année, les fériés où la boutique est ouverte ; les autres sont fermés.
+  // Liste complète du réglage : elle remplace l'ancienne.
+  holidaySettings: z.array(z.object({
+    siteId: z.string().uuid({ error: 'Magasin invalide.' }).nullable(),
+    year: z.number({ error: 'Année invalide.' }).int().min(2020, 'Année invalide.').max(2100, 'Année invalide.'),
+    openHolidays: z.array(z.enum(HOLIDAY_KEYS, { error: 'Jour férié inconnu.' }), { error: 'Jours fériés invalides.' })
+      .max(HOLIDAY_KEYS.length),
+  }), { error: 'Jours fériés invalides.' })
+    .max(500, 'Trop de réglages de jours fériés.')
     .optional(),
   // Convention collective : IDCC à 4 chiffres (9999 = aucune), '' = effacer
   idcc: z.string({ error: 'IDCC invalide.' }).trim()

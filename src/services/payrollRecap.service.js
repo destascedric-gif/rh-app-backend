@@ -3,7 +3,7 @@ const { toLocalDateString } = require('../utils/date');
 const { weeklyExtras } = require('./payroll.service');
 const { getMeetingExtraMinutesByDay } = require('./meetingHours.service');
 const { getFrenchHolidays, frenchHolidayList } = require('./leaves.service');
-const { getHolidayOptions } = require('./leaveBalance.service');
+const { loadHolidayRules } = require('./holidays.service');
 const { siteContext } = require('./sites.service');
 
 // ─────────────────────────────────────────────
@@ -147,12 +147,15 @@ const holidayWorkedText = (h) => (h.mayDay
 // « Noël (25 déc.) : boutique fermée, jour chômé et payé » ; '' sans férié
 const holidaysNote = (holidays = []) => {
   if (!holidays.length) return '';
-  const closed = holidays.filter((h) => !h.open);
-  const open = holidays.filter((h) => h.open);
+  const closed = holidays.filter((h) => h.open === false);
+  const open = holidays.filter((h) => h.open === true);
+  const mixed = holidays.filter((h) => h.open === null && h.sites);
   const list = (l) => l.map((h) => `${h.name} (${shortDate(h.date)})`).join(', ');
-  const parts = [];
+  const names = (l) => l.map((x) => x.name).join(', ');
+  const parts = mixed.map((h) => `${h.name} (${shortDate(h.date)}) : fermé à ${names(h.sites.filter((x) => !x.open))}, ouvert à ${names(h.sites.filter((x) => x.open))}`);
   if (closed.length) parts.push(`${closed.length > 1 ? 'Jours fériés chômés' : 'Jour férié chômé'}, boutique fermée : ${list(closed)}. Non travaillé, payé, ni repos ni absence ; heures non récupérables (art. L3133-2 et L3133-3)`);
   if (open.length) parts.push(`${open.length > 1 ? 'Jours fériés' : 'Jour férié'} où la boutique est ouverte : ${list(open)}. Heures travaillées dans « Remarques » ; un congé payé ce jour-là compte`);
+  if (mixed.length && !closed.length) parts.push('Là où la boutique est fermée, le jour férié est chômé et payé, ni repos ni absence ; heures non récupérables (art. L3133-2 et L3133-3)');
   return `${parts.join('. ')}.`;
 };
 
@@ -221,25 +224,38 @@ const computeRecap = async (companyId, year, month) => {
     byUser.set(s.user_id, list);
   }
 
-  // Jours fériés chômés de l'entreprise (jours ouvrés des congés payés et
-  // RTT) : un férié où la boutique est ouverte compte comme un jour normal
-  const holidayOptions = await getHolidayOptions(companyId);
-  const holidays = getFrenchHolidays(year, holidayOptions);
-  // Fériés du mois, ouverts ou fermés (un férié tombé un jour de fermeture
-  // habituelle, ex. un dimanche, ne change rien : pas listé)
-  const openDays = company.open_days || '1111100';
-  const weekdayIdx = (d) => (new Date(`${d}T12:00:00`).getDay() + 6) % 7;
-  const monthHolidays = frenchHolidayList(year, holidayOptions)
-    .filter((h) => h.date >= monthStart && h.date <= monthEnd)
-    .map((h) => ({ date: h.date, name: h.name, open: holidayOptions.openHolidays.includes(h.key) }));
-  const holidayByDate = new Map(monthHolidays.map((h) => [h.date, h]));
-  const isWorkingDay = (d) => {
-    const dow = new Date(`${d}T12:00:00`).getDay();
-    return dow !== 0 && dow !== 6 && !holidays.has(d);
-  };
-
   // Plusieurs magasins : chaque salarié dans son magasin principal
   const ctx = await siteContext(companyId);
+
+  // Jours fériés (17 déc. 2026) : ouverts ou fermés selon le magasin
+  // principal du salarié et l'année. Un férié fermé n'est pas un jour ouvré
+  // des congés payés et RTT ; un férié ouvert compte comme un jour normal.
+  const holidayRules = await loadHolidayRules(companyId);
+  const monthList = frenchHolidayList(year, { pentecostMondayWorked: holidayRules.pentecostMondayWorked })
+    .filter((h) => h.date >= monthStart && h.date <= monthEnd);
+  const holidayByDate = new Map(monthList.map((h) => [h.date, h]));
+  const isWorkingDayFor = (siteId) => {
+    const closed = getFrenchHolidays(year, holidayRules.optionsFor(siteId));
+    return (d) => {
+      const dow = new Date(`${d}T12:00:00`).getDay();
+      return dow !== 0 && dow !== 6 && !closed.has(d);
+    };
+  };
+  // Fériés du mois pour la note au comptable : tombés un jour d'ouverture
+  // habituel (un dimanche férié ne change rien), avec, s'il y a plusieurs
+  // magasins et qu'ils ne font pas pareil, le choix de chacun
+  const openDays = company.open_days || '1111100';
+  const weekdayIdx = (d) => (new Date(`${d}T12:00:00`).getDay() + 6) % 7;
+  const holidaySites = ctx ? [...ctx.byId.values()] : [{ id: null, name: null }];
+  const monthHolidays = monthList
+    .filter((h) => openDays[weekdayIdx(h.date)] === '1')
+    .map((h) => {
+      const bySite = holidaySites.map((st) => ({ name: st.name, open: holidayRules.openKeys(st.id, year).includes(h.key) }));
+      const same = bySite.every((x) => x.open === bySite[0].open);
+      return same
+        ? { date: h.date, name: h.name, open: bySite[0].open }
+        : { date: h.date, name: h.name, open: null, sites: bySite };
+    });
   // SIRET du magasin : utile au comptable quand chaque magasin est un établissement
   const sites = ctx ? [...ctx.byId.values()].map((s) => ({ id: s.id, name: s.name, color: s.color, siret: s.siret || null })) : [];
 
@@ -299,7 +315,8 @@ const computeRecap = async (companyId, year, month) => {
       return { start: w.start, end: w.end, hours: round2(h) };
     });
 
-    // Absences du mois civil
+    // Absences du mois civil (jours ouvrés : fériés fermés du magasin du salarié)
+    const isWorkingDay = isWorkingDayFor(u.site_id ?? null);
     const absenceDays = new Map(); // key → { type, dates }
     for (const s of userShifts) {
       if (s.type === 'travail' || s.date < monthStart || s.date > monthEnd || !counts(s.date)) continue;
@@ -409,7 +426,7 @@ const computeRecap = async (companyId, year, month) => {
     },
     sites,
     // Fériés du mois tombés un jour d'ouverture habituel : fermé = chômé
-    holidays: monthHolidays.filter((h) => openDays[weekdayIdx(h.date)] === '1'),
+    holidays: monthHolidays,
     employees,
     totals: {
       hours: sum((e) => e.hours),

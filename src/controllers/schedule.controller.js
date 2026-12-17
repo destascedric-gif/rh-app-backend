@@ -1,6 +1,7 @@
 const db = require('../config/db');
 const { toLocalDateString } = require('../utils/date');
 const { recomputeUsedLeave } = require('../services/leaveBalance.service');
+const { loadHolidayRules } = require('../services/holidays.service');
 const { extraMinutesForDay } = require('../services/meetingHours.service');
 const { generateSchedulePdf, periodDays, MONTHS: MONTH_NAMES } = require('../services/schedulePdf.service');
 const { findSite, storedSiteId, listSites, siteContext } = require('../services/sites.service');
@@ -537,7 +538,7 @@ const getSchedulePdf = async (req, res) => {
 
   // Ouvert à toutes les entreprises (choix de Cédric, 2 déc. 2026)
   const company = (await db.query(
-    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.open_holidays, c.meetings_count_as_work,
+    `SELECT c.name, c.primary_color, c.open_days, c.pentecost_monday_worked, c.meetings_count_as_work,
             c.multi_site_enabled
      FROM company c WHERE c.id = $1`,
     [companyId]
@@ -646,9 +647,18 @@ const getSchedulePdf = async (req, res) => {
     : multi ? [0, 1, 2, 3, 4, 5, 6].map((i) => (sites.some((x) => (x.open_days ?? '')[i] === '1') ? '1' : '0')).join('')
     : company.open_days;
 
+  // Jours fériés fermés : ceux du magasin ; « tous les magasins » : un férié
+  // n'est fermé que si tous les magasins le sont
+  const holidayRules = await loadHolidayRules(companyId);
+  const holidayOptions = site ? holidayRules.optionsFor(site.id)
+    : multi ? { pentecostMondayWorked: holidayRules.pentecostMondayWorked,
+      openHolidays: (y) => [...new Set(sites.flatMap((x) => holidayRules.openKeys(x.id, y)))] }
+    : holidayRules.optionsFor(null);
+
   const pdf = await generateSchedulePdf({
     layout, period, year, month: mon,
     company: { ...company, primary_color: primary, open_days: openDays },
+    holidayOptions,
     site: site ? { name: site.name, color: site.color } : null,
     sites: multi && !site ? sites.map((x) => ({ name: x.name, color: x.color })) : null,
     people: shown,

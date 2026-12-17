@@ -4,6 +4,7 @@
 // cases déjà posées, historique et habitudes (habits.js).
 // ─────────────────────────────────────────────
 const { getFrenchHolidays } = require('../leaves.service');
+const { loadHolidayRules } = require('../holidays.service');
 const { toLocalDateString } = require('../../utils/date');
 const { addDays, weekdayOf, mondayOf } = require('./time');
 const { computeHabits } = require('./habits');
@@ -55,8 +56,7 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
   const company = (await q.query(
     `SELECT id, name, COALESCE(open_days, '1111100') AS open_days,
             COALESCE(manager_in_schedule, FALSE) AS manager_in_schedule,
-            COALESCE(pentecost_monday_worked, FALSE) AS pentecost_monday_worked,
-            COALESCE(open_holidays, '{}') AS open_holidays
+            COALESCE(pentecost_monday_worked, FALSE) AS pentecost_monday_worked
      FROM company WHERE id = $1`,
     [companyId]
   )).rows[0];
@@ -105,14 +105,15 @@ const gatherFacts = async (q, companyId, { year, month }, { site = null } = {}) 
   const historyEnd = addDays(rangeStart, -1);
 
   const years = new Set([historyStart, rangeEnd].map((d) => Number(d.slice(0, 4))));
-  // Tous les jours fériés, et ceux où la boutique est fermée (Paramètres →
-  // Planning → Jours fériés, 16 déc. 2026) : un férié fermé est un jour fermé
+  // Tous les jours fériés, et ceux où la boutique planifiée est fermée
+  // (Paramètres → Planning → Jours fériés, par magasin et par année) : un
+  // férié fermé est un jour fermé
+  const holidayRules = await loadHolidayRules(companyId, q);
   const holidays = new Set();
   const closedHolidays = new Set();
   years.forEach((y) => {
     getFrenchHolidays(y, { pentecostMondayWorked: company.pentecost_monday_worked }).forEach((d) => holidays.add(d));
-    getFrenchHolidays(y, { pentecostMondayWorked: company.pentecost_monday_worked, openHolidays: company.open_holidays })
-      .forEach((d) => closedHolidays.add(d));
+    getFrenchHolidays(y, holidayRules.optionsFor(site?.id ?? null)).forEach((d) => closedHolidays.add(d));
   });
 
   const allSlots = await readSlots(q, companyId, historyStart, rangeEnd, site);

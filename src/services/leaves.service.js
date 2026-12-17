@@ -10,7 +10,7 @@
 const DEFAULT_LEAVE_ACCRUAL = 2.08;
 
 // Les 11 jours fériés (métropole), avec la clé du réglage « ouvert / fermé »
-// de l'entreprise (company.open_holidays, 16 déc. 2026). Même liste que
+// (table holiday_settings, par magasin et par année). Même liste que
 // frontend-propre/src/utils/holidays.js.
 const HOLIDAY_KEYS = [
   'jour_an', 'lundi_paques', 'fete_travail', 'victoire_1945', 'ascension', 'lundi_pentecote',
@@ -42,16 +42,20 @@ const frenchHolidayList = (year, { pentecostMondayWorked = false } = {}) => {
     .sort((a, b) => (a.date < b.date ? -1 : 1));
 };
 
-// Jours fériés CHÔMÉS de l'entreprise (dates 'AAAA-MM-JJ').
+// Jours fériés CHÔMÉS (dates 'AAAA-MM-JJ').
 // openHolidays : clés des fériés où la boutique est ouverte (Paramètres →
-// Planning → Jours fériés). Un férié ouvert est un jour normal pour les
+// Planning → Jours fériés), ou fonction année → clés (réglage par année,
+// voir holidays.service.js). Un férié ouvert est un jour normal pour les
 // congés : un congé posé ce jour-là compte (service-public.fr F682). Sans
-// openHolidays : tous les fériés (affichage, IA).
-const getFrenchHolidays = (year, { pentecostMondayWorked = false, openHolidays = [] } = {}) => new Set(
-  frenchHolidayList(year, { pentecostMondayWorked })
-    .filter((h) => !openHolidays.includes(h.key))
-    .map((h) => h.date)
-);
+// openHolidays : tous les fériés.
+const getFrenchHolidays = (year, { pentecostMondayWorked = false, openHolidays = [] } = {}) => {
+  const open = typeof openHolidays === 'function' ? openHolidays(year) : openHolidays;
+  return new Set(
+    frenchHolidayList(year, { pentecostMondayWorked })
+      .filter((h) => !open.includes(h.key))
+      .map((h) => h.date)
+  );
+};
 
 const getEasterDate = (year) => {
   const a = year % 19;

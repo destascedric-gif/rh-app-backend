@@ -137,26 +137,26 @@ const main = async () => {
               overtime_tier2_threshold_hours = DEFAULT,
               manager_in_schedule = DEFAULT, meetings_count_as_work = DEFAULT,
               team_schedule_visible = DEFAULT, open_days = $9,
-              pentecost_monday_worked = DEFAULT, open_holidays = $10,
+              pentecost_monday_worked = DEFAULT,
               idcc = '0843', collective_agreement = 'Boulangerie-pâtisserie (entreprises artisanales)',
               multi_site_enabled = TRUE, ai_planning_enabled = TRUE,
               qr_clock_enabled = TRUE, clock_alert_minutes = DEFAULT, clock_alert_cases = DEFAULT,
               clock_pause_scan = DEFAULT
        WHERE id = $7`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
-       companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days, OPEN_HOLIDAYS]
+       companyId, DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
     );
     console.log('Démo boulangerie existante : données remises à neuf.');
   } else {
     companyId = (await db.query(
       `INSERT INTO company (name, address, postal_code, city, sector, siret, plan, leave_accrual_per_month,
                            idcc, collective_agreement, open_days,
-                           multi_site_enabled, ai_planning_enabled, qr_clock_enabled, open_holidays)
+                           multi_site_enabled, ai_planning_enabled, qr_clock_enabled)
        VALUES ($1, $2, $3, $4, $5, $6, 'pro', $7, '0843', 'Boulangerie-pâtisserie (entreprises artisanales)', $8,
-               TRUE, TRUE, TRUE, $9)
+               TRUE, TRUE, TRUE)
        RETURNING id`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, COMPANY.siret,
-       DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days, OPEN_HOLIDAYS]
+       DEFAULT_LEAVE_ACCRUAL, COMPANY.open_days]
     )).rows[0].id;
     adminId = (await db.query(
       `INSERT INTO users (company_id, first_name, last_name, email, password_hash, role, invite_accepted,
@@ -185,6 +185,14 @@ const main = async () => {
      VALUES ($1, $2, $3, $4, $5, $6, 1) RETURNING id`,
     [companyId, SECOND_SITE.name, SECOND_SITE.address, SECOND_SITE.siret, SECOND_SITE.color, SECOND_SITE.open_days]
   )).rows[0].id;
+  // Jours fériés : ouverts sauf le 1er janvier, le 1er mai et Noël, dans les
+  // deux magasins (Lieusaint suit le magasin principal), depuis l'an dernier
+  await db.query('DELETE FROM holiday_settings WHERE company_id = $1', [companyId]);
+  await db.query(
+    'INSERT INTO holiday_settings (company_id, site_id, year, open_holidays) VALUES ($1, NULL, $2, $3)',
+    [companyId, new Date().getFullYear() - 1, OPEN_HOLIDAYS]
+  );
+
   // site_id enregistré : NULL = magasin principal
   const stored = (code) => (code === 'L' ? lieusaintId : null);
   const otherSite = (home) => (home === 'L' ? null : lieusaintId);

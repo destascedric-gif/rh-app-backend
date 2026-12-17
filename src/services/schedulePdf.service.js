@@ -178,9 +178,8 @@ const prepare = (input) => {
   const years = [...new Set(days.map((s) => Number(s.slice(0, 4))))];
   const holidays = holidayNames(years, company.pentecost_monday_worked);
   // Fériés où la boutique est fermée (les fériés ouverts sont des jours normaux)
-  const closedHolidays = new Set(years.flatMap((y) => [...getFrenchHolidays(y, {
-    pentecostMondayWorked: company.pentecost_monday_worked, openHolidays: company.open_holidays ?? [],
-  })]));
+  const closedHolidays = new Set(years.flatMap((y) => [...getFrenchHolidays(y, input.holidayOptions
+    ?? { pentecostMondayWorked: company.pentecost_monday_worked })]));
   const openDays = /^[01]{7}$/.test(company.open_days ?? '') ? company.open_days : '1111100';
 
   const shiftByKey = new Map();

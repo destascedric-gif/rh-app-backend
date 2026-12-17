@@ -135,12 +135,12 @@ const main = async () => {
               -- par défaut, d'où des « Jour fermé » partout)
               open_days = '1111110',
               pentecost_monday_worked = DEFAULT,
-              -- Fériés : tous fermés (défaut), la pharmacie de démo ne fait pas de garde
-              open_holidays = DEFAULT,
               idcc = '1996', collective_agreement = 'Pharmacie d''officine'
        WHERE id = $6`,
       [COMPANY.name, COMPANY.address, COMPANY.postal_code, COMPANY.city, COMPANY.sector, companyId, DEFAULT_LEAVE_ACCRUAL]
     );
+    // Fériés : tous fermés (aucun réglage), la pharmacie de démo ne fait pas de garde
+    await db.query('DELETE FROM holiday_settings WHERE company_id = $1', [companyId]);
     console.log('Compte de démonstration existant : données remises à neuf.');
   } else {
     const saved = savedPassword();

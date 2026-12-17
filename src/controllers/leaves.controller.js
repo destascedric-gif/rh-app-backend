@@ -107,7 +107,7 @@ const submitRequest = async (req, res) => {
   const { leaveType, startDate, endDate, reason } = req.body;
 
   try {
-    const workingDays = countWorkingDays(startDate, endDate, await getHolidayOptions(companyId));
+    const workingDays = countWorkingDays(startDate, endDate, await getHolidayOptions(companyId, { userId }));
 
     if (workingDays === 0) {
       return res.status(400).json({ message: 'La période sélectionnée ne contient aucun jour ouvré.' });

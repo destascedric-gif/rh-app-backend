@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { recomputeAccruedLeave, recomputeCompanyUsedLeave } = require('../services/leaveBalance.service');
+const { listHolidaySettings, saveHolidaySettings } = require('../services/holidays.service');
 
 // GET /api/settings
 const getSettings = async (req, res) => {
@@ -10,7 +11,7 @@ const getSettings = async (req, res) => {
       `SELECT name, sector, default_weekly_hours, leave_accrual_per_month,
               overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
               primary_color, manager_in_schedule, meetings_count_as_work, team_schedule_visible,
-              open_days, pentecost_monday_worked, open_holidays, idcc, collective_agreement,
+              open_days, pentecost_monday_worked, idcc, collective_agreement,
               ai_planning_enabled, multi_site_enabled, qr_clock_enabled, clock_pause_scan
        FROM company WHERE id = $1`,
       [companyId]
@@ -34,7 +35,20 @@ const getSettings = async (req, res) => {
        FROM sites s JOIN company c ON c.id = s.company_id WHERE s.id = $1`, [req.user.managedSiteId]
     )).rows[0] ?? null : null;
 
-    res.json({ ...result.rows[0], manager_job_title: me?.job_title ?? '', managed_site: managed });
+    // Jours fériés ouverts ou fermés, par magasin et par année (17 déc. 2026) :
+    // le planning de chacun en a besoin (salarié : son magasin principal)
+    const mine = (await db.query(
+      `SELECT u.site_id, (SELECT id FROM sites WHERE company_id = $2 AND is_main) AS main_site_id
+       FROM users u WHERE u.id = $1 AND u.company_id = $2`,
+      [req.user.id, companyId]
+    )).rows[0];
+
+    res.json({
+      ...result.rows[0], manager_job_title: me?.job_title ?? '', managed_site: managed,
+      holiday_settings: await listHolidaySettings(companyId),
+      main_site_id: mine?.main_site_id ?? null,
+      my_site_id: mine?.site_id ?? null,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -48,13 +62,17 @@ const updateSettings = async (req, res) => {
     defaultWeeklyHours, leaveAccrualPerMonth,
     overtimeTier1Rate, overtimeTier2Rate, overtimeTier2ThresholdHours,
     primaryColor, managerInSchedule, meetingsCountAsWork, teamScheduleVisible, openDays,
-    pentecostMondayWorked, idcc, collectiveAgreement, managerJobTitle, openHolidays,
+    pentecostMondayWorked, idcc, collectiveAgreement, managerJobTitle, holidaySettings,
   } = req.body;
 
   try {
     const before = await db.query(
-      'SELECT leave_accrual_per_month, pentecost_monday_worked, open_holidays FROM company WHERE id = $1', [companyId]
+      'SELECT leave_accrual_per_month, pentecost_monday_worked FROM company WHERE id = $1', [companyId]
     );
+
+    // Jours fériés par magasin et par année (vérifiés avant tout le reste :
+    // un magasin d'une autre entreprise est refusé sans rien enregistrer)
+    const holidaysChanged = holidaySettings !== undefined && await saveHolidaySettings(companyId, holidaySettings);
 
     const result = await db.query(
       `UPDATE company SET
@@ -71,19 +89,16 @@ const updateSettings = async (req, res) => {
          pentecost_monday_worked        = COALESCE($12, pentecost_monday_worked),
          -- Convention : absent = inchangé, chaîne vide = effacé
          idcc                 = CASE WHEN $13::text IS NULL THEN idcc ELSE NULLIF($13, '') END,
-         collective_agreement = CASE WHEN $14::text IS NULL THEN collective_agreement ELSE NULLIF($14, '') END,
-         -- Fériés ouverts : liste triée, sans doublon (absent = inchangé)
-         open_holidays = CASE WHEN $15::text[] IS NULL THEN open_holidays
-                              ELSE ARRAY(SELECT DISTINCT x FROM unnest($15::text[]) AS x ORDER BY x) END
+         collective_agreement = CASE WHEN $14::text IS NULL THEN collective_agreement ELSE NULLIF($14, '') END
        WHERE id = $7
        RETURNING default_weekly_hours, leave_accrual_per_month,
                  overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
                  primary_color, manager_in_schedule, meetings_count_as_work, team_schedule_visible,
-                 open_days, pentecost_monday_worked, open_holidays, idcc, collective_agreement`,
+                 open_days, pentecost_monday_worked, idcc, collective_agreement`,
       [defaultWeeklyHours, leaveAccrualPerMonth, overtimeTier1Rate, overtimeTier2Rate,
        overtimeTier2ThresholdHours, primaryColor, companyId, managerInSchedule, meetingsCountAsWork,
        teamScheduleVisible, openDays, pentecostMondayWorked,
-       idcc ?? null, collectiveAgreement ?? null, openHolidays ?? null]
+       idcc ?? null, collectiveAgreement ?? null]
     );
 
     if (result.rows.length === 0) {
@@ -108,14 +123,13 @@ const updateSettings = async (req, res) => {
     // coûte un jour ou non, les jours pris sont donc recalculés
     // Idem pour un férié qui passe d'ouvert à fermé (ou l'inverse) : un congé
     // posé un férié ouvert compte, pas un congé posé un férié fermé
-    const holidaysChanged = [...(result.rows[0].open_holidays ?? [])].sort().join(',')
-      !== [...(before.rows[0]?.open_holidays ?? [])].sort().join(',');
     if (result.rows[0].pentecost_monday_worked !== before.rows[0]?.pentecost_monday_worked || holidaysChanged) {
       await recomputeCompanyUsedLeave(companyId);
     }
 
     res.json({ message: 'Paramètres mis à jour.', settings: result.rows[0] });
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ message: err.message });
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
   }

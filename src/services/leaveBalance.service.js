@@ -1,15 +1,19 @@
 const db = require('../config/db');
 const { computeLegalBalance, getFrenchHolidays, DEFAULT_LEAVE_ACCRUAL } = require('./leaves.service');
 const { toLocalDateString } = require('../utils/date');
+const { loadHolidayRules } = require('./holidays.service');
 
-// Réglages de l'entreprise qui changent la liste des jours fériés
-// (lundi de Pentecôte travaillé, fériés où la boutique est ouverte)
-const getHolidayOptions = async (companyId) => {
-  const r = await db.query('SELECT pentecost_monday_worked, open_holidays FROM company WHERE id = $1', [companyId]);
-  return {
-    pentecostMondayWorked: Boolean(r.rows[0]?.pentecost_monday_worked),
-    openHolidays: r.rows[0]?.open_holidays ?? [],
-  };
+// Réglages qui changent la liste des jours fériés chômés : lundi de
+// Pentecôte travaillé, fériés où la boutique est ouverte. Ceux-ci dépendent
+// du magasin et de l'année : le magasin principal du salarié (userId), ou
+// siteId, sinon le magasin principal de l'entreprise.
+const getHolidayOptions = async (companyId, { userId = null, siteId = null } = {}) => {
+  const rules = await loadHolidayRules(companyId);
+  let site = siteId;
+  if (userId) {
+    site = (await db.query('SELECT site_id FROM users WHERE id = $1 AND company_id = $2', [userId, companyId])).rows[0]?.site_id ?? null;
+  }
+  return rules.optionsFor(site);
 };
 
 // Calcule (et persiste au passage) le solde de Congés payés d'un employé
@@ -72,7 +76,7 @@ const recomputeUsedLeave = async (userId, companyId, year) => {
     [userId, companyId, `${year}-01-01`, `${year}-12-31`]
   );
 
-  const holidays = getFrenchHolidays(year, await getHolidayOptions(companyId));
+  const holidays = getFrenchHolidays(year, await getHolidayOptions(companyId, { userId }));
   const used = {};
   for (const row of result.rows) {
     const dateStr = toLocalDateString(row.date);
