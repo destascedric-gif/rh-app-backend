@@ -16,6 +16,7 @@ const ACTION_LABELS = {
   'POST /api/auth/setup/admin': 'a créé son compte gérant',
   'POST /api/auth/setup/company': 'a créé son entreprise',
   'POST /api/auth/login': "s'est connecté",
+  'POST /api/auth/refresh': null, // connexion prolongée à l'ouverture d'Orgaly
   'PUT /api/auth/change-password': 'a changé son mot de passe',
   'POST /api/auth/invite': 'a invité un salarié',
   'POST /api/auth/invite/:id/resend': 'a renvoyé une invitation',

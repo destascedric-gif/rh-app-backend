@@ -26,6 +26,9 @@ router.post('/login', authLimiter, validate(loginSchema), ctrl.login);
 // 2e étape du propriétaire si la double authentification est active
 router.post('/login/code', authLimiter, validate(loginCodeSchema), ctrl.loginCode);
 
+// Connexion prolongée à chaque ouverture d'Orgaly (30 déc. 2026)
+router.post('/refresh', auth, ctrl.refresh);
+
 // ── Compte (utilisateur connecté) ────────────────────
 router.put('/change-password', auth, validate(changePasswordSchema), ctrl.changePassword);
 

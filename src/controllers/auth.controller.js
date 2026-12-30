@@ -17,12 +17,19 @@ const { setUserSites } = require('../services/sites.service');
 // UTILITAIRES
 // ─────────────────────────────────────────────
 
-// Génère un JWT pour un utilisateur
+// Durée de connexion des gérants et des salariés SANS ouvrir Orgaly (30 déc.
+// 2026) : chaque ouverture la fait repartir de zéro (POST /api/auth/refresh).
+// Le compte est revérifié à chaque appel (middleware/auth.js) : un salarié
+// désactivé ou un mot de passe changé coupe l'accès tout de suite.
+const SESSION_DURATION = '30d';
+
+// Génère un JWT pour un utilisateur. Le propriétaire d'Orgaly (pilotage)
+// garde une durée fixe, plus courte : JWT_EXPIRES_IN, 7 jours par défaut.
 const generateToken = (user) => {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role, companyId: user.company_id },
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    { expiresIn: user.role === 'owner' ? (process.env.JWT_EXPIRES_IN || '7d') : SESSION_DURATION }
   );
 };
 
@@ -288,6 +295,23 @@ const login = async (req, res) => {
         companyId: user.company_id,
       },
     });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Erreur serveur.' });
+  }
+};
+
+// POST /api/auth/refresh — Orgaly rouvert par une personne connectée : nouveau
+// jeton, la durée de connexion repart de zéro. Le middleware auth a déjà
+// refusé les comptes désactivés et les mots de passe changés depuis.
+const refresh = async (req, res) => {
+  if (req.user.role === 'owner') {
+    return res.status(403).json({ message: 'Non disponible pour ce compte.' });
+  }
+  try {
+    const user = (await db.query('SELECT id, email, role, company_id FROM users WHERE id = $1', [req.user.id])).rows[0];
+    if (!user) return res.status(401).json({ message: 'Token expiré ou invalide.' });
+    res.json({ token: generateToken(user) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -610,4 +634,5 @@ module.exports = {
   forgotPassword,
   resetPassword,
   loginCode,
+  refresh,
 };
