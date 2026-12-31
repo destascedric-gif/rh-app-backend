@@ -123,9 +123,20 @@ const ABSENCE_TYPES = {
   'Congé sans solde':            { key: 'sanssolde', label: 'Congé sans solde',            unit: 'calendaires' },
   'Congé maternité / paternité': { key: 'parental',  label: 'Congé maternité / paternité', unit: 'calendaires' },
 };
-// Jour noté au planning sans demande de congé validée
-const PLANNING_CONGE   = { key: 'autre_conge',   label: 'Congé noté au planning',   unit: 'calendaires' };
-const PLANNING_ABSENCE = { key: 'autre_absence', label: 'Absence notée au planning', unit: 'calendaires' };
+// Jour noté au planning sans demande de congé validée : « Congé » ou
+// « Absence » tout court (31 déc. 2026, « Congé noté au planning » faisait
+// lourd), la note du planning étant donnée à côté, entre guillemets
+const PLANNING_CONGE   = { key: 'autre_conge',   label: 'Congé',   unit: 'calendaires' };
+const PLANNING_ABSENCE = { key: 'autre_absence', label: 'Absence', unit: 'calendaires' };
+
+// Note du planning telle qu'on l'affiche : une note toute en majuscules
+// (« MALADE ») passe en minuscules avec une majuscule (« Malade »)
+const niceNote = (raw) => {
+  const t = String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!t) return null;
+  if (/\p{Lu}{3}/u.test(t) && t === t.toUpperCase()) return t.charAt(0) + t.slice(1).toLowerCase();
+  return t;
+};
 const ABSENCE_ORDER = ['cp', 'rtt', 'maladie', 'parental', 'sanssolde', 'autre_conge', 'autre_absence'];
 
 // Colonnes d'absence du fichier Excel (même ordre)
@@ -323,7 +334,7 @@ const computeRecap = async (companyId, year, month) => {
       const type = ABSENCE_TYPES[s.leave_type] ?? (s.type === 'conge' ? PLANNING_CONGE : PLANNING_ABSENCE);
       const entry = absenceDays.get(type.key) ?? { type, dates: new Set(), notes: new Set() };
       entry.dates.add(s.date);
-      if (!s.leave_type && s.note && String(s.note).trim()) entry.notes.add(String(s.note).trim().slice(0, 60));
+      if (!s.leave_type && niceNote(s.note)) entry.notes.add(niceNote(s.note));
       absenceDays.set(type.key, entry);
     }
     const absences = [...absenceDays.values()]
