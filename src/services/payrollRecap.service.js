@@ -30,6 +30,14 @@ const MONTHS_SHORT = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin',
   'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
 const round2 = (n) => Math.round(n * 100) / 100;
+
+// Qui n'a pas de bulletin de paie : jamais dans le récap (« Non salarié » : gérant
+// entrepreneur individuel ou majoritaire de SARL ; valeur prévue par la fiche contrat)
+const NOT_IN_PAYROLL = ['Freelance', 'Non salarié'];
+const NOT_IN_PAYROLL_SQL = `(${NOT_IN_PAYROLL.map((t) => `'${t}'`).join(', ')})`;
+// Gérant payé au fixe : compte gérant sans contrat de travail (vide ou « Dirigeant »).
+// Un gérant en CDI ou CDD garde ses heures et heures sup comme un salarié.
+const isFixedPay = (u) => u.role === 'admin' && (!u.contract_type || u.contract_type === 'Dirigeant');
 const pad = (n) => String(n).padStart(2, '0');
 
 // 'YYYY-MM' → { year, month } ou null
@@ -197,15 +205,15 @@ const computeRecap = async (companyId, year, month) => {
 
   // Qui peut figurer dans le récap (31 déc. 2026, demande de Cédric) : les
   // salariés, plus le gérant quand il a coché « Le gérant apparaît dans le
-  // planning » (il travaille en boutique et il est salarié, comme la gérante
-  // de SAS LLDB) ; jamais un freelance, qui n'est pas payé sur bulletin
+  // planning » (il travaille en boutique, comme la gérante de SAS LLDB ; payé
+  // au fixe, voir isFixedPay) ; jamais un freelance, qui n'est pas payé sur bulletin
   const users = (await db.query(
-    `SELECT id, role, first_name, last_name, job_title, contract_type, work_time, weekly_hours,
+    `SELECT id, role, first_name, last_name, job_title, contract_type, work_time, weekly_hours, gross_salary,
             hire_date, departure_date, is_active, site_id
      FROM users
      WHERE company_id = $1
        AND (role = 'employee' OR (role = 'admin' AND $2::boolean))
-       AND contract_type IS DISTINCT FROM 'Freelance'
+       AND (contract_type IS NULL OR contract_type NOT IN ${NOT_IN_PAYROLL_SQL})
      ORDER BY lower(last_name), lower(first_name)`,
     [companyId, Boolean(company.manager_in_schedule)]
   )).rows;
@@ -354,6 +362,10 @@ const computeRecap = async (companyId, year, month) => {
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([day, m]) => ({ date: day, name: holidayByDate.get(day).name, hours: round2(m / 60), mayDay: day.slice(5) === '05-01' }));
 
+    // Gérant sans contrat de travail : rémunération fixe, quel que soit son temps au planning
+    // (Cédric, 31 déc. 2026) : ni heures, ni heures sup, ni absences dans le récap
+    const fixedPay = isFixedPay(u);
+
     const entry = hire && hire >= monthStart && hire <= monthEnd ? hire : null;
     const exit = dep && dep >= monthStart && dep <= monthEnd ? dep : null;
     const siteId = ctx ? ctx.effective(u.site_id ?? null) : null;
@@ -365,24 +377,27 @@ const computeRecap = async (companyId, year, month) => {
       jobTitle: u.job_title || null,
       contractType: u.contract_type || null,
       workTime: u.work_time || null,
-      weeklyHours: contractHours,
+      weeklyHours: fixedPay ? null : contractHours,
       siteId,
       hireDate: hire,
       departureDate: dep,
       entry,
       exit,
-      hours: round2(hours),
-      overtime: { tier1: round2(extras.tier1), tier2: round2(extras.tier2) },
-      complementary: { low: round2(extras.complementaryLow), high: round2(extras.complementaryHigh) },
-      absences,
-      holidaysWorked,
+      fixedPay,
+      monthlySalary: fixedPay && u.gross_salary ? Number(u.gross_salary) : null,
+      hours: fixedPay ? null : round2(hours),
+      overtime: fixedPay ? { tier1: 0, tier2: 0 } : { tier1: round2(extras.tier1), tier2: round2(extras.tier2) },
+      complementary: fixedPay ? { low: 0, high: 0 } : { low: round2(extras.complementaryLow), high: round2(extras.complementaryHigh) },
+      absences: fixedPay ? [] : absences,
+      holidaysWorked: fixedPay ? [] : holidaysWorked,
       items: userItems.map((i) => ({
         id: i.id, kind: i.kind, label: i.label || null,
         amount: i.amount === null ? null : Number(i.amount), note: i.note || null,
       })),
-      weeks: weekRows,
+      weeks: fixedPay ? [] : weekRows,
     };
     employees.push(emp);
+    if (fixedPay) continue;   // pas de point à vérifier sur ses créneaux
 
     // Points à vérifier
     const name = `${u.first_name} ${u.last_name}`;
@@ -472,6 +487,10 @@ const complementaryText = (c) => {
   return parts.join(', ') || 'aucune';
 };
 
+const payText = (e) => (e.fixedPay
+  ? `fixe${e.monthlySalary ? ` (${fmtEuros(e.monthlySalary)} brut par mois)` : ''}`
+  : `à l'heure (${fmtHours(e.hours)} travaillées)`);
+
 // Liste de changements lisibles : [{ name, field, before, after }]
 const diffRecaps = (before, after) => {
   if (!before || !after) return [];
@@ -484,10 +503,13 @@ const diffRecaps = (before, after) => {
   for (const e of after.employees) {
     const o = oldById.get(e.id);
     if (!o) { changes.push({ userId: e.id, name: name(e), field: 'Salarié', before: 'absent du récap', after: 'ajouté au récap' }); continue; }
-    push(e, 'Heures travaillées', fmtHours(o.hours), fmtHours(e.hours));
-    push(e, 'Heures sup.', extraText({ ...o.overtime, rates: before.rates }), extraText({ ...e.overtime, rates: after.rates }));
-    push(e, 'Heures compl.', complementaryText(o.complementary), complementaryText(e.complementary));
-    push(e, 'Absences', o.absences.map(absenceText).join(' ; ') || 'aucune', e.absences.map(absenceText).join(' ; ') || 'aucune');
+    if (o.fixedPay || e.fixedPay) {
+      push(e, 'Rémunération', payText(o), payText(e));
+    }
+    if (!o.fixedPay && !e.fixedPay) push(e, 'Heures travaillées', fmtHours(o.hours), fmtHours(e.hours));
+    if (!o.fixedPay || !e.fixedPay) push(e, 'Heures sup.', extraText({ ...o.overtime, rates: before.rates }), extraText({ ...e.overtime, rates: after.rates }));
+    if (!o.fixedPay || !e.fixedPay) push(e, 'Heures compl.', complementaryText(o.complementary), complementaryText(e.complementary));
+    if (!o.fixedPay || !e.fixedPay) push(e, 'Absences', o.absences.map(absenceText).join(' ; ') || 'aucune', e.absences.map(absenceText).join(' ; ') || 'aucune');
     const kindText = (emp, kind) => emp.items.filter((i) => i.kind === kind).map(itemText).join(' ; ') || 'aucun';
     push(e, 'Primes', kindText(o, 'prime'), kindText(e, 'prime'));
     push(e, 'Acomptes', kindText(o, 'acompte'), kindText(e, 'acompte'));
@@ -507,6 +529,7 @@ const diffRecaps = (before, after) => {
 };
 
 module.exports = {
+  NOT_IN_PAYROLL, NOT_IN_PAYROLL_SQL, isFixedPay,
   computeRecap, diffRecaps, weeksOfMonth, parseMonth, monthKey, monthLabel,
   fmtHours, fmtDecimal, fmtEuros, shortDate, longDate, rangeLabel, rangesLabel, absenceText, itemText,
   holidayWorkedText, holidaysNote,
