@@ -33,15 +33,20 @@ const groupsOf = (data) => {
 };
 
 const contractText = (e) => {
+  if (e.fixedPay) return 'Dirigeant · rémunération fixe';
   const parts = [e.contractType || null, `${String(e.weeklyHours).replace('.', ',')} h`].filter(Boolean);
   return parts.join(' · ');
 };
+// Gérant payé au fixe : son montant, s'il l'a saisi, va dans les remarques
+const fixedPayText = (e) => (e.fixedPay && e.monthlySalary
+  ? `Rémunération fixe : ${fmtEuros(e.monthlySalary)} brut par mois` : null);
 
 // Primes, acomptes, remarques, entrée et sortie : textes courts
 const primesOf = (e) => e.items.filter((i) => i.kind === 'prime');
 const acomptesOf = (e) => e.items.filter((i) => i.kind === 'acompte');
 const remarksOf = (e) => {
   const out = [];
+  if (fixedPayText(e)) out.push(fixedPayText(e));
   if (e.entry) out.push(`Entrée le ${shortDate(e.entry)}`);
   if (e.exit) out.push(`Sortie le ${shortDate(e.exit)} (dernier jour)`);
   for (const i of e.items.filter((x) => x.kind === 'remarque')) if (i.note) out.push(i.note);
@@ -139,7 +144,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
   const cellLines = (e) => ({
     name: [{ t: `${e.lastName.toUpperCase()} ${e.firstName}`, bold: true }, ...(e.jobTitle ? [{ t: e.jobTitle, small: true }] : [])],
     contract: [{ t: contractText(e) }],
-    hours: [{ t: fmtDecimal(e.hours), bold: true }],
+    hours: e.fixedPay ? [{ t: dash }] : [{ t: fmtDecimal(e.hours), bold: true }],
     hs1: [{ t: num(e.overtime.tier1) }],
     hs2: [{ t: num(e.overtime.tier2) }],
     hc1: [{ t: num(e.complementary.low) }],
@@ -288,11 +293,11 @@ const buildRecapXlsx = (data, meta = {}) => {
       { v: e.lastName, s: 'bold' },
       e.firstName,
       e.jobTitle || '',
-      e.contractType || '',
-      { v: Number(e.weeklyHours), s: 'num' },
+      e.fixedPay ? 'Dirigeant (rémunération fixe)' : e.contractType || '',
+      e.fixedPay ? null : { v: Number(e.weeklyHours), s: 'num' },
       e.entry ? { v: e.entry, s: 'date' } : null,
       e.exit ? { v: e.exit, s: 'date' } : null,
-      { v: e.hours, s: 'num' },
+      e.fixedPay ? null : { v: e.hours, s: 'num' },
       numCell(e.overtime.tier1), numCell(e.overtime.tier2),
       numCell(e.complementary.low), numCell(e.complementary.high),
       ...ABSENCE_COLUMNS.map((c) => absDays(e, c.key)),
