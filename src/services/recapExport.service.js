@@ -200,7 +200,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
       doc.rect(M, y, W, 18).fill(C.group);
       doc.circle(M + 10, y + 9, 3.5).fill(g.site.color || C.blue);
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(C.ink)
-        .text(`Magasin : ${g.site.name}${g.site.siret && g.site.siret !== data.company.siret ? ` · SIRET ${g.site.siret}` : ''} · ${g.employees.length} salarié${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
+        .text(`Magasin : ${g.site.name}${g.site.siret && g.site.siret !== data.company.siret ? ` · SIRET ${g.site.siret}` : ''} · ${g.employees.length} personne${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
       y += 18;
     }
     g.employees.forEach((e, i) => drawRow(e, i % 2 === 1));
@@ -212,7 +212,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
   if (y + totalH > bottom) newPage();
   doc.rect(M, y, W, totalH).fill(C.total);
   const totals = {
-    name: `Total · ${data.employees.length} salarié${data.employees.length > 1 ? 's' : ''}`,
+    name: `Total · ${data.employees.length} personne${data.employees.length > 1 ? 's' : ''}`,
     contract: '',
     hours: fmtDecimal(t.hours), hs1: num(t.tier1), hs2: num(t.tier2), hc1: num(t.complementaryLow), hc2: num(t.complementaryHigh),
     abs: '', primes: t.primes ? fmtEuros(t.primes) : dash, acomptes: t.acomptes ? fmtEuros(t.acomptes) : dash, notes: '',
@@ -313,7 +313,7 @@ const buildRecapXlsx = (data, meta = {}) => {
   const sumAbs = (key) => data.employees.reduce((s, e) => s + (absDays(e, key)?.v || 0), 0);
   rows.push([
     ...(multi ? [{ v: '', s: 'totalText' }] : []),
-    { v: `Total (${data.employees.length} salarié${data.employees.length > 1 ? 's' : ''})`, s: 'totalText' },
+    { v: `Total (${data.employees.length} personne${data.employees.length > 1 ? 's' : ''})`, s: 'totalText' },
     ...Array(6).fill({ v: '', s: 'totalText' }),
     { v: t.hours, s: 'totalNum' },
     { v: t.tier1, s: 'totalNum' }, { v: t.tier2, s: 'totalNum' },
