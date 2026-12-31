@@ -52,6 +52,9 @@ const amountOf = (items) => sum(items.map((i) => i.amount)) || null;
 const FILES = {
   heures: {
     label: 'Heures',
+    // Gérant payé au fixe (fixedPay) : pas de ligne, ses heures au planning ne
+    // changent pas sa paie ; ses primes et acomptes sont dans les deux autres
+    includes: (e) => !e.fixedPay,
     columns: () => [
       ['Heures\nnormales', normalHours, 10],
       // Heures complémentaires : +10 % et +25 % réunies, en attendant la
@@ -96,8 +99,9 @@ const FILES = {
 };
 const FILE_KEYS = Object.keys(FILES);
 
-// Salariés que Silae peut reconnaître
-const silaeEmployees = (data) => data.employees.filter((e) => e.matricule);
+// Lignes d'un fichier : les salariés que Silae peut reconnaître
+const rowsOf = (data, key) => data.employees
+  .filter((e) => e.matricule && (FILES[key].includes?.(e) ?? true));
 
 const buildSilaeXlsx = (data, key) => {
   const columns = FILES[key].columns(data);
@@ -105,7 +109,7 @@ const buildSilaeXlsx = (data, key) => {
     if (v === null || v === undefined) return { v: '', s: 'text' };
     return { v, s: typeof v === 'number' ? 'num' : 'text' };
   };
-  const people = silaeEmployees(data);
+  const people = rowsOf(data, key);
   const values = people.map((e) => columns.map(([, value]) => value(e, data.rates)));
   const rows = [
     ['Matricule', 'Salarié', ...columns.map(([title]) => title)].map((v) => ({ v, s: 'header' })),
@@ -131,7 +135,7 @@ const buildSilaeXlsx = (data, key) => {
 // Un fichier où tout est vide ne sert à rien : pas joint au mail
 const isFilled = (data, key) => {
   const columns = FILES[key].columns(data);
-  return silaeEmployees(data).some((e) => columns.some(([, value]) => value(e, data.rates) !== null));
+  return rowsOf(data, key).some((e) => columns.some(([, value]) => value(e, data.rates) !== null));
 };
 
 const silaeFileName = (data, key) => `Silae-${key}-${data.month}`;
