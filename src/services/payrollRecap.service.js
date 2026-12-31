@@ -169,7 +169,7 @@ const absenceText = (a) => `${a.label} · ${String(a.days).replace('.', ',')} j$
 const loadCompany = async (companyId) => (await db.query(
   `SELECT name, siret, address, postal_code, city, idcc, collective_agreement,
           default_weekly_hours, open_days, overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
-          accountant_firm, accountant_email, accountant_contact, recap_reminder
+          accountant_firm, accountant_email, accountant_contact, recap_reminder, manager_in_schedule
    FROM company WHERE id = $1`,
   [companyId]
 )).rows[0] ?? null;
@@ -195,13 +195,19 @@ const computeRecap = async (companyId, year, month) => {
   const tier2Rate = Number(company.overtime_tier2_rate) || 1.5;
   const threshold = Number(company.overtime_tier2_threshold_hours) || 43;
 
+  // Qui peut figurer dans le récap (31 déc. 2026, demande de Cédric) : les
+  // salariés, plus le gérant quand il a coché « Le gérant apparaît dans le
+  // planning » (il travaille en boutique et il est salarié, comme la gérante
+  // de SAS LLDB) ; jamais un freelance, qui n'est pas payé sur bulletin
   const users = (await db.query(
-    `SELECT id, first_name, last_name, job_title, contract_type, work_time, weekly_hours,
+    `SELECT id, role, first_name, last_name, job_title, contract_type, work_time, weekly_hours,
             hire_date, departure_date, is_active, site_id
      FROM users
-     WHERE company_id = $1 AND role = 'employee'
+     WHERE company_id = $1
+       AND (role = 'employee' OR (role = 'admin' AND $2::boolean))
+       AND contract_type IS DISTINCT FROM 'Freelance'
      ORDER BY lower(last_name), lower(first_name)`,
-    [companyId]
+    [companyId, Boolean(company.manager_in_schedule)]
   )).rows;
 
   // Créneaux de travail (pauses déduites) et jours d'absence de la période
@@ -285,6 +291,7 @@ const computeRecap = async (companyId, year, month) => {
     const inMonth = userShifts.some((s) => s.date >= monthStart && s.date <= monthEnd);
     const userItems = items.filter((i) => i.user_id === u.id);
     if (!u.is_active && !dep && !inWeeks && !inMonth && userItems.length === 0) continue; // désactivé sans activité
+    if (u.role === 'admin' && !inWeeks && !inMonth && userItems.length === 0) continue;  // gérant qui n'a pas travaillé ce mois-ci
 
     // Semaines prises en compte (plus la semaine incomplète de son départ)
     const empWeeks = weeks.map((w) => ({ ...w }));
