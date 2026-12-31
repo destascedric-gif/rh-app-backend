@@ -124,19 +124,11 @@ const ABSENCE_TYPES = {
   'Congé maternité / paternité': { key: 'parental',  label: 'Congé maternité / paternité', unit: 'calendaires' },
 };
 // Jour noté au planning sans demande de congé validée : « Congé » ou
-// « Absence » tout court (31 déc. 2026, « Congé noté au planning » faisait
-// lourd), la note du planning étant donnée à côté, entre guillemets
+// « Absence » tout court (31 déc. 2026). La note du planning n'est jamais
+// reprise dans le récap (choix de Cédric : « MALADE » sur un jour que la
+// gérante a voulu compter en congé n'a rien à faire chez le comptable)
 const PLANNING_CONGE   = { key: 'autre_conge',   label: 'Congé',   unit: 'calendaires' };
 const PLANNING_ABSENCE = { key: 'autre_absence', label: 'Absence', unit: 'calendaires' };
-
-// Note du planning telle qu'on l'affiche : une note toute en majuscules
-// (« MALADE ») passe en minuscules avec une majuscule (« Malade »)
-const niceNote = (raw) => {
-  const t = String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, 60);
-  if (!t) return null;
-  if (/\p{Lu}{3}/u.test(t) && t === t.toUpperCase()) return t.charAt(0) + t.slice(1).toLowerCase();
-  return t;
-};
 const ABSENCE_ORDER = ['cp', 'rtt', 'maladie', 'parental', 'sanssolde', 'autre_conge', 'autre_absence'];
 
 // Colonnes d'absence du fichier Excel (même ordre)
@@ -214,7 +206,7 @@ const computeRecap = async (companyId, year, month) => {
 
   // Créneaux de travail (pauses déduites) et jours d'absence de la période
   const shifts = (await db.query(
-    `SELECT s.user_id, s.date, s.type, s.note,
+    `SELECT s.user_id, s.date, s.type,
             EXTRACT(EPOCH FROM (s.end_time - s.start_time)) / 60
               - COALESCE((SELECT SUM(EXTRACT(EPOCH FROM (b.end_time - b.start_time)) / 60)
                           FROM shift_breaks b WHERE b.shift_id = s.id), 0) AS minutes,
@@ -332,19 +324,18 @@ const computeRecap = async (companyId, year, month) => {
     for (const s of userShifts) {
       if (s.type === 'travail' || s.date < monthStart || s.date > monthEnd || !counts(s.date)) continue;
       const type = ABSENCE_TYPES[s.leave_type] ?? (s.type === 'conge' ? PLANNING_CONGE : PLANNING_ABSENCE);
-      const entry = absenceDays.get(type.key) ?? { type, dates: new Set(), notes: new Set() };
+      const entry = absenceDays.get(type.key) ?? { type, dates: new Set() };
       entry.dates.add(s.date);
-      if (!s.leave_type && niceNote(s.note)) entry.notes.add(niceNote(s.note));
       absenceDays.set(type.key, entry);
     }
     const absences = [...absenceDays.values()]
       .sort((a, b) => ABSENCE_ORDER.indexOf(a.type.key) - ABSENCE_ORDER.indexOf(b.type.key))
-      .map(({ type, dates, notes }) => {
+      .map(({ type, dates }) => {
         const list = [...dates].sort();
         const days = type.unit === 'ouvres' ? list.filter(isWorkingDay).length : list.length;
         return {
           key: type.key, label: type.label, unit: type.unit, days,
-          ranges: toRanges(list), note: [...notes].join(' ; ') || null,
+          ranges: toRanges(list),
         };
       });
 

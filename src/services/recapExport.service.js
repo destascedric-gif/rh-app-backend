@@ -147,8 +147,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
     abs: e.absences.length
       ? e.absences.flatMap((a) => [
         { t: `${a.label} : ${String(a.days).replace('.', ',')} j${a.unit === 'ouvres' ? ` ouvré${a.days > 1 ? 's' : ''}` : ''}`, bold: true },
-        { t: rangesLabel(a.ranges), small: true },
-        ...(a.note ? [{ t: `« ${a.note} »`, small: true }] : [])])
+        { t: rangesLabel(a.ranges), small: true }])
       : [{ t: dash }],
     primes: primesOf(e).length
       ? primesOf(e).flatMap((i) => [{ t: fmtEuros(i.amount), bold: true }, { t: [i.label, i.note].filter(Boolean).join(' · '), small: true }])
@@ -297,7 +296,7 @@ const buildRecapXlsx = (data, meta = {}) => {
       numCell(e.overtime.tier1), numCell(e.overtime.tier2),
       numCell(e.complementary.low), numCell(e.complementary.high),
       ...ABSENCE_COLUMNS.map((c) => absDays(e, c.key)),
-      e.absences.map((a) => `${a.label} : ${rangesLabel(a.ranges)}${a.note ? ` (« ${a.note} »)` : ''}`).join(' ; '),
+      e.absences.map((a) => `${a.label} : ${rangesLabel(a.ranges)}`).join(' ; '),
       euroCell(sumAmounts(primes)),
       primes.map((i) => [i.label, i.note].filter(Boolean).join(' · ') + (primes.length > 1 ? ` (${fmtEuros(i.amount)})` : '')).join(' ; '),
       euroCell(sumAmounts(acomptes)),
