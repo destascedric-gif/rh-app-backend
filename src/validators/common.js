@@ -81,6 +81,21 @@ const optionalNumber = (label) => {
     z.coerce.number({ error: message }).nonnegative(message).optional()
   );
 };
+
+// Champ qu'on peut vider : absent = inchangé (undefined), vide = effacé (null)
+const clearable = (schema) => z.preprocess((val) => (val === '' ? null : val), schema.nullable().optional());
+const clearableText = () => clearable(z.string().trim());
+const clearableDate = (label) => {
+  const message = `${label} doit être une date valide.`;
+  return clearable(z.string({ error: message }).regex(/^\d{4}-\d{2}-\d{2}$/, message));
+};
+const clearableNumber = (label) => {
+  const message = `${label} doit être un nombre positif.`;
+  return z.preprocess(
+    (val) => (val === '' ? null : typeof val === 'string' ? Number(val.replace(',', '.')) : val),
+    z.number({ error: message }).nonnegative(message).nullable().optional()
+  );
+};
 const requiredNumberLike = (label) => z.union([z.number(), z.string()], { error: `${label} est obligatoire.` });
 
-module.exports = { requiredString, optionalText, optionalEnum, email, optionalEmail, timeString, optionalTime, numberLike, requiredNumberLike, optionalDate, optionalNumber };
+module.exports = { requiredString, optionalText, optionalEnum, email, optionalEmail, timeString, optionalTime, numberLike, requiredNumberLike, optionalDate, optionalNumber, clearableText, clearableDate, clearableNumber };

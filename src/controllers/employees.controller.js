@@ -4,6 +4,8 @@ const { syncSubscriptionQuantity } = require('../services/billing.service');
 const { setUserSites } = require('../services/sites.service');
 const { homeSql, visibleSql, NOT_YOURS } = require('../services/siteScope.service');
 const { listWeek } = require('../services/clock.service');
+const { applyContract, rulesFor } = require('../services/contractRules');
+const { recomputeAccruedLeave } = require('../services/leaveBalance.service');
 
 // Multi-magasins (5 déc. 2026) : magasin principal du salarié (celui de
 // l'entreprise si site_id est vide) et magasins où il peut venir en renfort
@@ -180,7 +182,7 @@ const getMe = async (req, res) => {
       `SELECT
          id, first_name, last_name, email, phone,
          job_title, department, contract_type, work_time, weekly_hours,
-         hire_date, birth_date
+         hire_date, contract_end_date, birth_date
        FROM users
        WHERE id = $1 AND company_id = $2`,
       [id, companyId]
@@ -204,9 +206,9 @@ const getEmployee = async (req, res) => {
   try {
     const result = await db.query(
       `SELECT
-         u.id, u.first_name, u.last_name, u.email, u.phone,
+         u.id, u.role, u.first_name, u.last_name, u.email, u.phone,
          u.job_title, u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.departure_date, u.gross_salary, u.birth_date,
+         u.hire_date, u.contract_end_date, u.departure_date, u.gross_salary, u.birth_date,
          u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS},
          ${noHistorySql('u')} AS can_delete
        FROM users u
@@ -229,26 +231,43 @@ const getEmployee = async (req, res) => {
 // MISE À JOUR DE LA FICHE
 // ─────────────────────────────────────────────
 
-// PUT /api/employees/:id
+// PUT /api/employees/:id — le type de contrat décide des données gardées
+// (contractRules.js) : passer en freelance efface les heures et le salaire
 const updateEmployee = async (req, res) => {
   const { companyId } = req.user;
   const { id } = req.params;
   const {
     firstName, lastName, email, phone,
-    jobTitle, department, contractType, workTime, weeklyHours,
-    hireDate, grossSalary, birthDate, siteId, backupSiteIds,
+    jobTitle, department, siteId, backupSiteIds,
   } = req.body;
 
   const client = await db.connect();
   try {
     // Vérifie que l'employé appartient bien à cette entreprise
     const check = await client.query(
-      'SELECT id FROM users WHERE id = $1 AND company_id = $2',
+      `SELECT role, contract_type, work_time, weekly_hours, hire_date, contract_end_date, gross_salary, birth_date,
+              phone, job_title, department
+       FROM users WHERE id = $1 AND company_id = $2`,
       [id, companyId]
     );
-    if (check.rows.length === 0) {
+    const before = check.rows[0];
+    if (!before) {
       return res.status(404).json({ message: 'Employé introuvable.' });
     }
+
+    // Champ absent de la demande : on garde la valeur actuelle
+    const sent = (key, column) => (req.body[key] === undefined ? before[column] : req.body[key]);
+    const { error, data: next } = applyContract({
+      role:            before.role,
+      contractType:    sent('contractType', 'contract_type'),
+      workTime:        sent('workTime', 'work_time'),
+      weeklyHours:     sent('weeklyHours', 'weekly_hours'),
+      hireDate:        sent('hireDate', 'hire_date'),
+      contractEndDate: sent('contractEndDate', 'contract_end_date'),
+      grossSalary:     sent('grossSalary', 'gross_salary'),
+      birthDate:       sent('birthDate', 'birth_date'),
+    });
+    if (error) return res.status(400).json({ message: error });
 
     await client.query('BEGIN');
     // Magasin principal et renforts (multi-magasins) : refusés en bloc si un
@@ -261,26 +280,39 @@ const updateEmployee = async (req, res) => {
 
     const result = await client.query(
       `UPDATE users SET
-         first_name      = COALESCE($1,  first_name),
-         last_name       = COALESCE($2,  last_name),
-         email           = COALESCE($3,  email),
-         phone           = COALESCE($4,  phone),
-         job_title       = COALESCE($5,  job_title),
-         department      = COALESCE($6,  department),
-         contract_type   = COALESCE($7,  contract_type),
-         work_time       = COALESCE($8,  work_time),
-         weekly_hours    = COALESCE($9,  weekly_hours),
-         hire_date       = COALESCE($10, hire_date),
-         gross_salary    = COALESCE($11, gross_salary),
-         birth_date      = COALESCE($12, birth_date),
-         updated_at      = NOW()
-       WHERE id = $13
+         first_name        = COALESCE(NULLIF($1, ''), first_name),
+         last_name         = COALESCE(NULLIF($2, ''), last_name),
+         email             = COALESCE($3, email),
+         phone             = $4,
+         job_title         = $5,
+         department        = $6,
+         contract_type     = $7,
+         work_time         = $8,
+         weekly_hours      = $9,
+         hire_date         = $10,
+         contract_end_date = $11,
+         gross_salary      = $12,
+         birth_date        = $13,
+         updated_at        = NOW()
+       WHERE id = $14
        RETURNING id, first_name, last_name, email, job_title`,
-      [firstName, lastName, email, phone, jobTitle, department,
-       contractType, workTime, weeklyHours || null, hireDate, grossSalary, birthDate,
-       id]
+      // Gérant : son e-mail est son identifiant, il ne change pas par la fiche
+      [firstName, lastName, before.role === 'admin' ? undefined : email,
+       phone === undefined ? before.phone : phone,
+       jobTitle === undefined ? before.job_title : jobTitle,
+       department === undefined ? before.department : department,
+       next.contractType, next.workTime, next.weeklyHours, next.hireDate, next.contractEndDate,
+       next.grossSalary, next.birthDate, id]
     );
     await client.query('COMMIT');
+
+    // Congés payés acquis : à recalculer quand la date de début change, ou
+    // quand on passe à un contrat qui n'en donne pas (stage, freelance)
+    const hireBefore = before.hire_date ? toLocalDateString(before.hire_date) : null;
+    if (hireBefore !== next.hireDate
+      || rulesFor(before.contract_type).paidLeave !== rulesFor(next.contractType).paidLeave) {
+      await recomputeAccruedLeave(companyId, null, id);
+    }
 
     res.json({ message: 'Fiche mise à jour.', employee: result.rows[0] });
   } catch (err) {
@@ -348,7 +380,7 @@ const deactivateEmployee = async (req, res) => {
     }
     await db.query(
       `UPDATE users SET is_active = FALSE, departure_date = $3, updated_at = NOW()
-       WHERE id = $1 AND company_id = $2`,
+       WHERE id = $1 AND company_id = $2 AND role = 'employee'`, // jamais le gérant
       [id, companyId, info?.has_worked ? departureDate : null]
     );
     await syncSubscriptionQuantity(companyId);

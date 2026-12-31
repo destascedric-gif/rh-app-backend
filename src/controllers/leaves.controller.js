@@ -4,6 +4,7 @@ const { getOrComputeCPBalance, recomputeUsedLeave, getHolidayOptions, yearsBetwe
 const { sendLeaveApproved, sendLeaveRefused, sendLeaveRequestToAdmin } = require('../services/mail.service');
 const { toLocalDateString } = require('../utils/date');
 const { homeSql, NOT_YOURS } = require('../services/siteScope.service');
+const { rulesFor } = require('../services/contractRules');
 
 // Responsable d'un magasin (5 déc. 2026) : les demandes et soldes de ses
 // salariés, jamais les siens (c'est le gérant qui valide ses congés)
@@ -66,7 +67,9 @@ const getMyBalance = async (req, res) => {
       balances['Congés payés'] = await getOrComputeCPBalance(userId, companyId, year);
     }
 
-    res.json({ year, balances });
+    // paidLeave = false (stagiaire, freelance) : ni carte ni demande de congés payés
+    const me = (await db.query('SELECT contract_type FROM users WHERE id = $1', [userId])).rows[0];
+    res.json({ year, balances, paidLeave: rulesFor(me?.contract_type).paidLeave });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
@@ -416,7 +419,7 @@ const getAllBalances = async (req, res) => {
 
   try {
     const employees = await db.query(
-      `SELECT u.id, u.first_name, u.last_name, u.hire_date,
+      `SELECT u.id, u.first_name, u.last_name, u.hire_date, u.contract_type,
               ${homeSql('u')} AS employee_site_id
        FROM users u
        WHERE u.company_id = $1 AND u.role = 'employee' AND u.is_active = TRUE
@@ -425,7 +428,8 @@ const getAllBalances = async (req, res) => {
     );
 
     const balances = [];
-    for (const emp of employees.rows.filter((e) => inScope(req, e.id, e.employee_site_id))) {
+    // Stagiaires et freelances n'acquièrent pas de congés payés : pas de ligne
+    for (const emp of employees.rows.filter((e) => inScope(req, e.id, e.employee_site_id) && rulesFor(e.contract_type).paidLeave)) {
       const { balance_days, used_days } = await getOrComputeCPBalance(emp.id, companyId, year);
       balances.push({
         employee_id:   emp.id,

@@ -5,6 +5,7 @@ const { getMeetingExtraMinutesByDay } = require('./meetingHours.service');
 const { getFrenchHolidays, frenchHolidayList } = require('./leaves.service');
 const { loadHolidayRules } = require('./holidays.service');
 const { siteContext } = require('./sites.service');
+const { rulesFor } = require('./contractRules');
 
 // ─────────────────────────────────────────────
 // RÉCAP DE PAIE POUR L'EXPERT-COMPTABLE (6 déc. 2026)
@@ -319,8 +320,11 @@ const computeRecap = async (companyId, year, month) => {
       const h = Object.entries(minutesByDay)
         .filter(([day]) => day >= w.start && day <= w.end)
         .reduce((sum, [, m]) => sum + m, 0) / 60;
-      const e = weeklyExtras(h, contractHours, threshold);
-      for (const k of Object.keys(extras)) extras[k] += e[k];
+      // Un stagiaire n'a pas de contrat de travail : jamais d'heures sup
+      if (rulesFor(u.contract_type).overtime) {
+        const e = weeklyExtras(h, contractHours, threshold);
+        for (const k of Object.keys(extras)) extras[k] += e[k];
+      }
       hours += h;
       return { start: w.start, end: w.end, hours: round2(h) };
     });

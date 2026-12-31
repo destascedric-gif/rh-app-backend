@@ -1,5 +1,6 @@
 const { z } = require('zod');
-const { requiredString, optionalText, email, optionalDate, optionalNumber } = require('./common');
+const { requiredString, optionalText, optionalEnum, email, optionalDate, optionalNumber } = require('./common');
+const { CONTRACT_TYPES, WORK_TIMES } = require('./employees.validators');
 const { userSiteFields } = require('./sites.validators');
 
 const password = (label = 'Le mot de passe') => {
@@ -45,7 +46,9 @@ const inviteEmployeeSchema = z.object({
   jobTitle:    optionalText(),
   hireDate:    optionalDate('La date d\'embauche'),
   grossSalary: optionalNumber('Le salaire brut'),
-  workTime:    optionalText(),
+  // Le contrat décide des heures (services/contractRules.js)
+  contractType: optionalEnum(CONTRACT_TYPES, 'Le type de contrat'),
+  workTime:     optionalEnum(WORK_TIMES, 'Le temps de travail'),
   weeklyHours: optionalNumber('Les heures hebdomadaires'),
   // Multi-magasins (5 déc. 2026)
   ...userSiteFields,

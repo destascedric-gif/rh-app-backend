@@ -12,6 +12,7 @@ const { escapeHtml } = require('../utils/html');
 const { brandedEmail } = require('../services/emailLayout');
 const { verifyCode } = require('../services/totp.service');
 const { setUserSites } = require('../services/sites.service');
+const { applyContract } = require('../services/contractRules');
 
 // ─────────────────────────────────────────────
 // UTILITAIRES
@@ -325,7 +326,7 @@ const refresh = async (req, res) => {
 // POST /api/auth/invite — Créer un employé et envoyer l'invitation
 const inviteEmployee = async (req, res) => {
   const {
-    firstName, lastName, email, jobTitle, hireDate, grossSalary, workTime, weeklyHours,
+    firstName, lastName, email, jobTitle, hireDate, grossSalary, contractType, workTime, weeklyHours,
     siteId, backupSiteIds,
   } = req.body;
   const companyId = req.user.companyId;
@@ -346,9 +347,17 @@ const inviteEmployee = async (req, res) => {
 
     // Heures hebdo par défaut = politique de l'entreprise si non précisées
     let effectiveWeeklyHours = weeklyHours;
-    if (!effectiveWeeklyHours) {
+    if (!effectiveWeeklyHours && workTime !== 'Temps partiel') {
       const companyResult = await db.query('SELECT default_weekly_hours FROM company WHERE id = $1', [companyId]);
       effectiveWeeklyHours = companyResult.rows[0]?.default_weekly_hours ?? 35;
+    }
+    // Le contrat décide des données gardées (contractRules.js) : ni heures ni
+    // salaire pour un freelance. Site d'avant le 31 déc. 2026 : pas de contrat.
+    let contract = { contractType: null, hireDate, grossSalary, workTime: workTime || null, weeklyHours: effectiveWeeklyHours };
+    if (contractType) {
+      const { error, data } = applyContract({ ...contract, contractType });
+      if (error) return res.status(400).json({ message: error });
+      contract = data;
     }
 
     // Crée l'employé sans mot de passe, avec son magasin (multi-magasins) :
@@ -359,11 +368,11 @@ const inviteEmployee = async (req, res) => {
       const created = (await client.query(
         `INSERT INTO users
            (company_id, first_name, last_name, email, role, job_title, hire_date,
-            gross_salary, work_time, weekly_hours, invite_token, invite_expires, invite_accepted)
-         VALUES ($1,$2,$3,$4,'employee',$5,$6,$7,$8,$9,$10,$11,FALSE)
+            gross_salary, work_time, weekly_hours, contract_type, invite_token, invite_expires, invite_accepted)
+         VALUES ($1,$2,$3,$4,'employee',$5,$6,$7,$8,$9,$10,$11,$12,FALSE)
          RETURNING id`,
-        [companyId, firstName, lastName, email, jobTitle, hireDate, grossSalary,
-         workTime || null, effectiveWeeklyHours, inviteToken, inviteExpires]
+        [companyId, firstName, lastName, email, jobTitle, contract.hireDate, contract.grossSalary,
+         contract.workTime, contract.weeklyHours, contract.contractType, inviteToken, inviteExpires]
       )).rows[0];
       const siteError = await setUserSites({ client, companyId, userId: created.id, siteId, backupSiteIds });
       if (siteError) {

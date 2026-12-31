@@ -2,6 +2,7 @@ const db = require('../config/db');
 const { computeLegalBalance, getFrenchHolidays, DEFAULT_LEAVE_ACCRUAL } = require('./leaves.service');
 const { toLocalDateString } = require('../utils/date');
 const { loadHolidayRules } = require('./holidays.service');
+const { rulesFor } = require('./contractRules');
 
 // Réglages qui changent la liste des jours fériés chômés : lundi de
 // Pentecôte travaillé, fériés où la boutique est ouverte. Ceux-ci dépendent
@@ -25,6 +26,11 @@ const getOrComputeCPBalance = async (userId, companyId, year) => {
      WHERE user_id = $1 AND company_id = $2 AND leave_type = 'Congés payés' AND year = $3`,
     [userId, companyId, year]
   );
+  const user = (await db.query('SELECT hire_date, contract_type FROM users WHERE id = $1', [userId])).rows[0];
+  // Stagiaire ou freelance : pas de congés payés acquis (contractRules.js)
+  if (!rulesFor(user?.contract_type).paidLeave) {
+    return { balance_days: 0, used_days: parseFloat(existing.rows[0]?.used_days ?? 0) };
+  }
   if (existing.rows[0]) {
     return {
       balance_days: parseFloat(existing.rows[0].balance_days),
@@ -32,8 +38,7 @@ const getOrComputeCPBalance = async (userId, companyId, year) => {
     };
   }
 
-  const userResult = await db.query('SELECT hire_date FROM users WHERE id = $1', [userId]);
-  const hireDate = userResult.rows[0]?.hire_date;
+  const hireDate = user?.hire_date;
   if (!hireDate) return { balance_days: 0, used_days: 0 };
 
   const companyResult = await db.query('SELECT leave_accrual_per_month FROM company WHERE id = $1', [companyId]);
@@ -108,16 +113,22 @@ const recomputeUsedLeave = async (userId, companyId, year) => {
 // Recalcule les congés payés acquis de tous les employés d'une entreprise
 // après un changement du nombre de jours acquis par mois : le solde n'est
 // sinon calculé qu'une fois, à la première consultation de l'année.
-const recomputeAccruedLeave = async (companyId, accrualPerMonth) => {
+// userId : un seul employé, quand sa date de début ou son contrat change.
+const recomputeAccruedLeave = async (companyId, accrualPerMonth, userId = null) => {
+  const accrual = accrualPerMonth
+    ?? (await db.query('SELECT leave_accrual_per_month FROM company WHERE id = $1', [companyId])).rows[0]?.leave_accrual_per_month
+    ?? DEFAULT_LEAVE_ACCRUAL;
   const rows = await db.query(
-    `SELECT b.user_id, b.year, u.hire_date
+    `SELECT b.user_id, b.year, u.hire_date, u.contract_type
      FROM leave_balances b
      JOIN users u ON u.id = b.user_id
-     WHERE b.company_id = $1 AND b.leave_type = 'Congés payés'`,
-    [companyId]
+     WHERE b.company_id = $1 AND b.leave_type = 'Congés payés'
+       AND ($2::uuid IS NULL OR b.user_id = $2::uuid)`,
+    [companyId, userId]
   );
   for (const row of rows.rows) {
-    const days = row.hire_date ? computeLegalBalance(row.hire_date, row.year, Number(accrualPerMonth)) : 0;
+    const days = row.hire_date && rulesFor(row.contract_type).paidLeave
+      ? computeLegalBalance(row.hire_date, row.year, Number(accrual)) : 0;
     await db.query(
       `UPDATE leave_balances SET balance_days = $1, updated_at = NOW()
        WHERE user_id = $2 AND company_id = $3 AND leave_type = 'Congés payés' AND year = $4`,
