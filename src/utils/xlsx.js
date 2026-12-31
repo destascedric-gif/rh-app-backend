@@ -9,6 +9,8 @@
 // buildXlsx([{ name, columns: [largeur…], rows: [[cellule…]], freezeRows }])
 // Cellule : texte, nombre, null, ou { v, s } où s est un style ci-dessous.
 // Date : { v: 'AAAA-MM-JJ', s: 'date' }.
+// Option { sharedStrings: true } : textes rangés dans une liste à part, comme
+// le fait Excel lui-même (fichiers relus par un autre logiciel : Silae).
 // ─────────────────────────────────────────────
 
 const STYLE_IDS = {
@@ -78,7 +80,7 @@ const excelDate = (dateStr) => {
   return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000);
 };
 
-const cellXml = (ref, cell) => {
+const cellXml = (ref, cell, strings) => {
   if (cell === null || cell === undefined || cell === '') return '';
   const obj = typeof cell === 'object' ? cell : { v: cell };
   if (obj.v === null || obj.v === undefined || obj.v === '') {
@@ -87,10 +89,15 @@ const cellXml = (ref, cell) => {
   const style = STYLE_IDS[obj.s ?? (typeof obj.v === 'number' ? 'num' : 'text')] ?? 0;
   if (obj.s === 'date') return `<c r="${ref}" s="${style}"><v>${excelDate(obj.v)}</v></c>`;
   if (typeof obj.v === 'number' && Number.isFinite(obj.v)) return `<c r="${ref}" s="${style}"><v>${obj.v}</v></c>`;
+  if (strings) {
+    const text = String(obj.v);
+    if (!strings.has(text)) strings.set(text, strings.size);
+    return `<c r="${ref}" s="${style}" t="s"><v>${strings.get(text)}</v></c>`;
+  }
   return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(obj.v)}</t></is></c>`;
 };
 
-const sheetXml = ({ columns = [], rows = [], freezeRows = 0, rowHeights = {} }) => {
+const sheetXml = ({ columns = [], rows = [], freezeRows = 0, rowHeights = {} }, strings = null) => {
   const cols = columns.length
     ? `<cols>${columns.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`
     : '';
@@ -99,7 +106,7 @@ const sheetXml = ({ columns = [], rows = [], freezeRows = 0, rowHeights = {} }) 
     : '';
   const body = rows.map((row, r) => {
     const ht = rowHeights[r] ? ` ht="${rowHeights[r]}" customHeight="1"` : '';
-    const cells = (row || []).map((c, i) => cellXml(`${colName(i)}${r + 1}`, c)).join('');
+    const cells = (row || []).map((c, i) => cellXml(`${colName(i)}${r + 1}`, c, strings)).join('');
     return `<row r="${r + 1}"${ht}>${cells}</row>`;
   }).join('');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -183,13 +190,15 @@ const zipStore = (files) => {
   return Buffer.concat([...locals, centralBuf, end]);
 };
 
-const buildXlsx = (sheets) => {
+const buildXlsx = (sheets, { sharedStrings = false } = {}) => {
   const names = sheets.map((s, i) => sheetName(s.name, i));
+  const strings = sharedStrings ? new Map() : null; // texte → numéro
+  const sheetFiles = sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(s, strings) }));
   const files = [
     {
       name: '[Content_Types].xml',
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${strings ? '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' : ''}</Types>`,
     },
     {
       name: '_rels/.rels',
@@ -204,10 +213,15 @@ const buildXlsx = (sheets) => {
     {
       name: 'xl/_rels/workbook.xml.rels',
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${strings ? `<Relationship Id="rId${sheets.length + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>` : ''}</Relationships>`,
     },
     { name: 'xl/styles.xml', data: STYLES_XML },
-    ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(s) })),
+    ...(strings ? [{
+      name: 'xl/sharedStrings.xml',
+      data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" uniqueCount="${strings.size}">${[...strings.keys()].map((t) => `<si><t xml:space="preserve">${escapeXml(t)}</t></si>`).join('')}</sst>`,
+    }] : []),
+    ...sheetFiles,
   ];
   return zipStore(files.map((f) => ({ name: f.name, data: Buffer.from(f.data, 'utf8') })));
 };

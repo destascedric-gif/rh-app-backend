@@ -206,7 +206,8 @@ const getEmployee = async (req, res) => {
       `SELECT
          u.id, u.first_name, u.last_name, u.email, u.phone,
          u.job_title, u.department, u.contract_type, u.work_time, u.weekly_hours,
-         u.hire_date, u.departure_date, u.gross_salary, u.birth_date,
+         u.hire_date, u.departure_date, u.gross_salary, u.birth_date, u.payroll_number,
+         (SELECT c.silae_enabled FROM company c WHERE c.id = u.company_id) AS silae_enabled,
          u.photo_url, u.is_active, u.invite_accepted, u.created_at,${SITE_COLUMNS},
          ${noHistorySql('u')} AS can_delete
        FROM users u
@@ -236,7 +237,7 @@ const updateEmployee = async (req, res) => {
   const {
     firstName, lastName, email, phone,
     jobTitle, department, contractType, workTime, weeklyHours,
-    hireDate, grossSalary, birthDate, siteId, backupSiteIds,
+    hireDate, grossSalary, birthDate, siteId, backupSiteIds, payrollNumber,
   } = req.body;
 
   const client = await db.connect();
@@ -273,18 +274,22 @@ const updateEmployee = async (req, res) => {
          hire_date       = COALESCE($10, hire_date),
          gross_salary    = COALESCE($11, gross_salary),
          birth_date      = COALESCE($12, birth_date),
+         payroll_number  = CASE WHEN $14::boolean THEN $15 ELSE payroll_number END,
          updated_at      = NOW()
        WHERE id = $13
        RETURNING id, first_name, last_name, email, job_title`,
       [firstName, lastName, email, phone, jobTitle, department,
        contractType, workTime, weeklyHours || null, hireDate, grossSalary, birthDate,
-       id]
+       id, payrollNumber !== undefined, payrollNumber || null]
     );
     await client.query('COMMIT');
 
     res.json({ message: 'Fiche mise à jour.', employee: result.rows[0] });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
+    if (err.code === '23505' && err.constraint === 'idx_users_payroll_number') {
+      return res.status(409).json({ message: 'Ce matricule est déjà celui d\'un autre salarié.' });
+    }
     console.error(err);
     res.status(500).json({ message: 'Erreur serveur.' });
   } finally {

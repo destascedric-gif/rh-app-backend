@@ -44,6 +44,8 @@ const remarksOf = (e) => {
   const out = [];
   if (e.entry) out.push(`Entrée le ${shortDate(e.entry)}`);
   if (e.exit) out.push(`Sortie le ${shortDate(e.exit)} (dernier jour)`);
+  const tickets = e.items.filter((x) => x.kind === 'tickets').reduce((s, i) => s + (i.quantity || 0), 0);
+  if (tickets) out.push(`Tickets restaurant : ${tickets}`);
   for (const i of e.items.filter((x) => x.kind === 'remarque')) if (i.note) out.push(i.note);
   for (const a of e.absences) if (a.note) out.push(`${a.label} : ${a.note}`);
   for (const h of e.holidaysWorked ?? []) out.push(holidayWorkedText(h));

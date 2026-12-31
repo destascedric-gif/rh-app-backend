@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { SILAE_CODES } = require('../services/silaeExport.service');
 
 // Récap de paie pour l'expert-comptable (6 déc. 2026)
 
@@ -19,17 +20,27 @@ const optionalAmount = z.preprocess(
 );
 
 // Prime : libellé + montant brut ; acompte : montant net versé (+ précision) ;
-// remarque : un texte libre
+// tickets restaurant : un nombre ; remarque : un texte libre.
+// Fichiers Silae : type de la prime (silaeCode) et date (partage de la valeur).
 const itemBase = z.object({
-  kind:   z.enum(['prime', 'acompte', 'remarque'], { error: 'Type invalide.' }),
+  kind:   z.enum(['prime', 'acompte', 'tickets', 'remarque'], { error: 'Type invalide.' }),
   label:  optionalText(120, 'Libellé'),
   amount: optionalAmount,
   note:   optionalText(300, 'Remarque'),
+  silaeCode: z.preprocess((v) => v || null, z.enum(SILAE_CODES, { error: 'Type de prime invalide.' }).nullable()),
+  date:      z.preprocess((v) => v || null, z.iso.date({ error: 'Date invalide.' }).nullable()),
+  quantity:  z.preprocess(
+    (v) => (v === '' || v === undefined ? null : v),
+    z.coerce.number({ error: 'Nombre invalide.' }).int('Indiquez un nombre entier.')
+      .min(1, 'Le nombre doit être supérieur à 0.').max(99, 'Nombre trop élevé.').nullable()
+  ),
 });
 const checkItem = (v, ctx) => {
   if (v.kind === 'prime' && !v.label) ctx.addIssue({ code: 'custom', message: 'Indiquez le nom de la prime.' });
-  if (v.kind !== 'remarque' && !v.amount) ctx.addIssue({ code: 'custom', message: 'Indiquez le montant.' });
+  if ((v.kind === 'prime' || v.kind === 'acompte') && !v.amount) ctx.addIssue({ code: 'custom', message: 'Indiquez le montant.' });
   if (v.kind === 'remarque' && !v.note) ctx.addIssue({ code: 'custom', message: 'Écrivez la remarque.' });
+  if (v.kind === 'tickets' && !v.quantity) ctx.addIssue({ code: 'custom', message: 'Indiquez le nombre de tickets.' });
+  if (v.kind === 'prime' && v.silaeCode === 'ppv' && !v.date) ctx.addIssue({ code: 'custom', message: 'Indiquez la date de la prime de partage de la valeur.' });
 };
 
 const createItemSchema = itemBase.extend({

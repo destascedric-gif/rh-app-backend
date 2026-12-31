@@ -21,6 +21,8 @@ const updateEmployeeSchema = z.object({
   hireDate:     optionalDate('La date d\'embauche'),
   grossSalary:  optionalNumber('Le salaire brut'),
   birthDate:    optionalDate('La date de naissance'),
+  // Matricule de paie (fichiers Silae) : absent = inchangé, vide = effacé
+  payrollNumber: z.string({ error: 'Le matricule est invalide.' }).trim().max(20, 'Le matricule : 20 caractères au plus.').optional(),
   // Multi-magasins (5 déc. 2026)
   ...userSiteFields,
 });

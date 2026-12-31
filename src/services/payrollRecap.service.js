@@ -5,6 +5,7 @@ const { getMeetingExtraMinutesByDay } = require('./meetingHours.service');
 const { getFrenchHolidays, frenchHolidayList } = require('./leaves.service');
 const { loadHolidayRules } = require('./holidays.service');
 const { siteContext } = require('./sites.service');
+const { silaeAlerts, columnOf } = require('./silaeExport.service');
 
 // ─────────────────────────────────────────────
 // RÉCAP DE PAIE POUR L'EXPERT-COMPTABLE (6 déc. 2026)
@@ -16,7 +17,9 @@ const { siteContext } = require('./sites.service');
 //   - primes, acomptes et remarques saisis par le gérant ;
 //   - entrées et sorties du mois (date d'embauche, date de départ) ;
 //   - jours fériés (16 déc. 2026) : fermés (chômés, payés, non récupérables)
-//     ou ouverts, et les heures faites un jour férié, salarié par salarié.
+//     ou ouverts, et les heures faites un jour férié, salarié par salarié ;
+//   - fichiers Silae (31 déc. 2026, si l'entreprise a la fonction) : matricule
+//     des salariés, type des primes, tickets restaurant.
 // Le même objet sert à l'écran, au PDF, au fichier Excel et à la copie
 // gardée à l'envoi (payroll_recaps.data) : ne changer sa forme qu'avec soin,
 // les anciennes copies doivent toujours se relire (diffRecaps).
@@ -166,7 +169,8 @@ const absenceText = (a) => `${a.label} · ${String(a.days).replace('.', ',')} j$
 const loadCompany = async (companyId) => (await db.query(
   `SELECT name, siret, address, postal_code, city, idcc, collective_agreement,
           default_weekly_hours, open_days, overtime_tier1_rate, overtime_tier2_rate, overtime_tier2_threshold_hours,
-          accountant_firm, accountant_email, accountant_contact, recap_reminder
+          accountant_firm, accountant_email, accountant_contact, recap_reminder,
+          silae_enabled
    FROM company WHERE id = $1`,
   [companyId]
 )).rows[0] ?? null;
@@ -194,7 +198,7 @@ const computeRecap = async (companyId, year, month) => {
 
   const users = (await db.query(
     `SELECT id, first_name, last_name, job_title, contract_type, work_time, weekly_hours,
-            hire_date, departure_date, is_active, site_id
+            hire_date, departure_date, is_active, site_id, payroll_number
      FROM users
      WHERE company_id = $1 AND role = 'employee'
      ORDER BY lower(last_name), lower(first_name)`,
@@ -261,7 +265,7 @@ const computeRecap = async (companyId, year, month) => {
 
   // Primes, acomptes, remarques du mois
   const items = (await db.query(
-    `SELECT id, user_id, kind, label, amount, note
+    `SELECT id, user_id, kind, label, amount, note, silae_code, item_date, quantity
      FROM payroll_items WHERE company_id = $1 AND month = $2
      ORDER BY created_at`,
     [companyId, monthStart]
@@ -370,8 +374,17 @@ const computeRecap = async (companyId, year, month) => {
       items: userItems.map((i) => ({
         id: i.id, kind: i.kind, label: i.label || null,
         amount: i.amount === null ? null : Number(i.amount), note: i.note || null,
+        ...(i.kind === 'tickets' ? { quantity: i.quantity } : {}),
+        ...(i.silae_code ? { silaeCode: i.silae_code } : {}),
+        ...(i.item_date ? { date: toLocalDateString(i.item_date) } : {}),
       })),
       weeks: weekRows,
+      // Silae : matricule, et jours travaillés du mois civil au planning (le
+      // nombre de tickets restaurant proposé au gérant)
+      ...(company.silae_enabled ? {
+        matricule: u.payroll_number || null,
+        workedDays: Object.entries(minutesByDay).filter(([d, m]) => m > 0 && d >= monthStart && d <= monthEnd).length,
+      } : {}),
     };
     employees.push(emp);
 
@@ -403,12 +416,19 @@ const computeRecap = async (companyId, year, month) => {
     });
   }
 
+  const rates = {
+    tier1: pct(tier1Rate, 1.25), tier2: pct(tier2Rate, 1.5), threshold,
+    complementaryLow: 10, complementaryHigh: 25,
+  };
+  if (company.silae_enabled) alerts.push(...silaeAlerts(employees, rates));
+
   const sum = (fn) => round2(employees.reduce((s, e) => s + fn(e), 0));
   const itemSum = (kind) => round2(employees.reduce((s, e) => s + e.items
     .filter((i) => i.kind === kind).reduce((t, i) => t + (i.amount || 0), 0), 0));
 
   return {
     format: RECAP_FORMAT,
+    ...(company.silae_enabled ? { silae: true } : {}),
     month: monthKey(year, month),
     label: monthLabel(year, month),
     computedAt: new Date().toISOString(),
@@ -420,10 +440,7 @@ const computeRecap = async (companyId, year, month) => {
       idcc: company.idcc || null,
       collectiveAgreement: company.collective_agreement || null,
     },
-    rates: {
-      tier1: pct(tier1Rate, 1.25), tier2: pct(tier2Rate, 1.5), threshold,
-      complementaryLow: 10, complementaryHigh: 25,
-    },
+    rates,
     sites,
     // Fériés du mois tombés un jour d'ouverture habituel : fermé = chômé
     holidays: monthHolidays,
@@ -447,6 +464,7 @@ const computeRecap = async (companyId, year, month) => {
 const itemText = (i) => {
   if (i.kind === 'prime') return `${i.label || 'Prime'} ${fmtEuros(i.amount)}${i.note ? ` (${i.note})` : ''}`;
   if (i.kind === 'acompte') return `${fmtEuros(i.amount)}${i.note ? ` (${i.note})` : ''}`;
+  if (i.kind === 'tickets') return String(i.quantity);
   return i.note || '';
 };
 
@@ -462,6 +480,10 @@ const complementaryText = (c) => {
   if (c.high) parts.push(`${fmtHours(c.high)} à +25 %`);
   return parts.join(', ') || 'aucune';
 };
+
+// « Excep : Prime de fin d'année ; PPV_MT : Prime de partage (31 déc.) »
+const silaeColumnsText = (e) => e.items.filter((i) => i.kind === 'prime' && columnOf(i.silaeCode))
+  .map((i) => `${columnOf(i.silaeCode)} : ${i.label || 'Prime'}${i.date ? ` (${shortDate(i.date)})` : ''}`).join(' ; ') || 'aucune';
 
 // Liste de changements lisibles : [{ name, field, before, after }]
 const diffRecaps = (before, after) => {
@@ -482,9 +504,15 @@ const diffRecaps = (before, after) => {
     const kindText = (emp, kind) => emp.items.filter((i) => i.kind === kind).map(itemText).join(' ; ') || 'aucun';
     push(e, 'Primes', kindText(o, 'prime'), kindText(e, 'prime'));
     push(e, 'Acomptes', kindText(o, 'acompte'), kindText(e, 'acompte'));
+    push(e, 'Tickets restaurant', kindText(o, 'tickets'), kindText(e, 'tickets'));
     push(e, 'Remarques', kindText(o, 'remarque'), kindText(e, 'remarque'));
     push(e, 'Entrée', o.entry ? shortDate(o.entry) : 'aucune', e.entry ? shortDate(e.entry) : 'aucune');
     push(e, 'Sortie', o.exit ? shortDate(o.exit) : 'aucune', e.exit ? shortDate(e.exit) : 'aucune');
+    // Ce que les fichiers Silae ont en plus (copie envoyée avec eux seulement)
+    if (before.silae && after.silae) {
+      push(e, 'Matricule', o.matricule || 'aucun', e.matricule || 'aucun');
+      push(e, 'Colonnes Silae', silaeColumnsText(o), silaeColumnsText(e));
+    }
     // Copies envoyées avant le 16 déc. 2026 : pas de fériés, rien à comparer
     if (o.holidaysWorked) {
       push(e, 'Fériés travaillés', o.holidaysWorked.map(holidayWorkedText).join(' ; ') || 'aucun',

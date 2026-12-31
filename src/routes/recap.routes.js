@@ -15,6 +15,7 @@ router.use(auth, isAdmin);
 router.get   ('/',           ctrl.getRecap);       // ?month=2026-11
 router.get   ('/pdf',        ctrl.downloadPdf);    // ?month=2026-11[&version=1][&inline=1]
 router.get   ('/xlsx',       ctrl.downloadXlsx);   // ?month=2026-11[&version=1]
+router.get   ('/silae/:file', ctrl.downloadSilae); // heures | acomptes | variables ?month=2026-11[&version=1]
 router.post  ('/items',      validate(createItemSchema), ctrl.createItem);
 router.put   ('/items/:id',  validate(updateItemSchema), ctrl.updateItem);
 router.delete('/items/:id',  ctrl.deleteItem);

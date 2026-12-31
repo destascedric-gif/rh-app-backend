@@ -7,6 +7,9 @@ const {
   computeRecap, diffRecaps, parseMonth, monthLabel,
 } = require('../services/payrollRecap.service');
 const { buildRecapPdf, buildRecapXlsx, fileBase } = require('../services/recapExport.service');
+const {
+  FILE_KEYS, buildSilaeXlsx, silaeFiles, silaeAttachments, silaeFileName,
+} = require('../services/silaeExport.service');
 
 // ─────────────────────────────────────────────
 // RÉCAP DE PAIE POUR L'EXPERT-COMPTABLE (6 déc. 2026)
@@ -78,6 +81,7 @@ const getRecap = async (req, res) => {
     sent: sent.map(sentView),
     changes: last ? diffRecaps(last.data, recap) : [],
     accountant: await accountantOf(companyId),
+    silae: silaeFiles(recap, last?.data), // fichiers d'import, null sans la fonction
   });
 };
 
@@ -123,12 +127,36 @@ const downloadXlsx = async (req, res) => {
   res.send(xlsx);
 };
 
+// GET /api/recap/silae/:file?month=2026-11[&version=1] — un des trois fichiers
+// d'import pour Silae (31 déc. 2026)
+const downloadSilae = async (req, res) => {
+  const key = req.params.file;
+  if (!FILE_KEYS.includes(key)) return res.status(404).json({ message: 'Fichier introuvable.' });
+  const r = await loadForFile(req);
+  if (r.error) return res.status(r.error[0]).json({ message: r.error[1] });
+  if (!r.data.silae) return res.status(404).json({ message: 'Pas de fichier Silae pour ce récap.' });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${silaeFileName(r.data, key)}.xlsx"`);
+  res.send(buildSilaeXlsx(r.data, key));
+};
+
 // ── Primes, acomptes, remarques ─────────────────────────────────────────
+
+// Champs d'une ligne selon son type : ce qui ne la concerne pas est vidé
+const itemValues = ({ kind, label, amount, note, silaeCode, date, quantity }) => {
+  const money = kind === 'prime' || kind === 'acompte';
+  const code = kind === 'prime' ? silaeCode ?? null : null;
+  return [
+    kind, money ? label ?? null : null, money ? amount : null, note ?? null,
+    code, code === 'ppv' ? date ?? null : null, kind === 'tickets' ? quantity : null,
+  ];
+};
+const ITEM_COLUMNS = 'id, user_id, kind, label, amount, note, silae_code, item_date, quantity';
 
 // POST /api/recap/items
 const createItem = async (req, res) => {
   const { companyId, id: adminId } = req.user;
-  const { month, userId, kind, label, amount, note } = req.body;
+  const { month, userId } = req.body;
   const m = monthOrNull(month);
   if (!m) return res.status(400).json({ message: 'Mois invalide.' });
   const emp = (await db.query(
@@ -142,11 +170,10 @@ const createItem = async (req, res) => {
   if (count >= 20) return res.status(400).json({ message: '20 lignes au plus par salarié et par mois.' });
 
   const row = (await db.query(
-    `INSERT INTO payroll_items (company_id, user_id, month, kind, label, amount, note, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, user_id, kind, label, amount, note`,
-    [companyId, userId, firstDay(m), kind, kind === 'remarque' ? null : (label ?? null),
-     kind === 'remarque' ? null : amount, note ?? null, adminId]
+    `INSERT INTO payroll_items (company_id, user_id, month, created_by, kind, label, amount, note, silae_code, item_date, quantity)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     RETURNING ${ITEM_COLUMNS}`,
+    [companyId, userId, firstDay(m), adminId, ...itemValues(req.body)]
   )).rows[0];
   res.status(201).json({ item: row });
 };
@@ -154,13 +181,12 @@ const createItem = async (req, res) => {
 // PUT /api/recap/items/:id
 const updateItem = async (req, res) => {
   const { companyId } = req.user;
-  const { kind, label, amount, note } = req.body;
   const row = (await db.query(
-    `UPDATE payroll_items SET kind = $1, label = $2, amount = $3, note = $4, updated_at = NOW()
-     WHERE id = $5 AND company_id = $6
-     RETURNING id, user_id, kind, label, amount, note`,
-    [kind, kind === 'remarque' ? null : (label ?? null), kind === 'remarque' ? null : amount, note ?? null,
-     req.params.id, companyId]
+    `UPDATE payroll_items SET kind = $1, label = $2, amount = $3, note = $4,
+            silae_code = $5, item_date = $6, quantity = $7, updated_at = NOW()
+     WHERE id = $8 AND company_id = $9
+     RETURNING ${ITEM_COLUMNS}`,
+    [...itemValues(req.body), req.params.id, companyId]
   )).rows[0];
   if (!row) return res.status(404).json({ message: 'Ligne introuvable.' });
   res.json({ item: row });
@@ -180,7 +206,7 @@ const parisDateTime = (d) => frDate(new Date(d), {
   day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Europe/Paris',
 }).replace(':', ' h ');
 
-const recapEmail = ({ label, companyName, message, version, previousSentAt, changes, admin }) => {
+const recapEmail = ({ label, companyName, message, version, previousSentAt, changes, admin, silaeCount = 0 }) => {
   const paragraphs = String(message || '').trim()
     ? String(message).trim().split(/\n{2,}/).map((p) => `<p style="margin:0 0 12px">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')
     : `<p style="margin:0 0 12px">Bonjour,<br>Vous trouverez ci-joint les éléments de paie de ${escapeHtml(label)}.</p>`;
@@ -192,7 +218,7 @@ const recapEmail = ({ label, companyName, message, version, previousSentAt, chan
     </div>` : '';
   const bodyHtml = `${correction}${paragraphs}
     <p style="margin:14px 0 0;font-size:13px;color:#7A8194">
-      En pièces jointes : le récap en PDF et le même contenu en fichier Excel.<br>
+      En pièces jointes : le récap en PDF et le même contenu en fichier Excel.${silaeCount ? `<br>Pour Silae : ${silaeCount > 1 ? `${silaeCount} fichiers` : 'un fichier'} à importer. Les absences n'y sont pas, elles sont dans le récap.` : ''}<br>
       Envoyé par ${escapeHtml(admin.name)} (${escapeHtml(companyName)}) avec Orgaly. Pour lui répondre, utilisez simplement « Répondre ».
     </p>`;
   return brandedEmail({ title: `Éléments de paie · ${escapeHtml(label)}`, bodyHtml });
@@ -237,6 +263,7 @@ const sendRecap = async (req, res) => {
   const simulated = String(admin.email).toLowerCase().endsWith(DEMO_EMAIL_DOMAIN);
   if (!simulated) {
     const [pdf, xlsx] = [await buildRecapPdf(recap, meta), buildRecapXlsx(recap, meta)];
+    const silae = silaeAttachments(recap, last?.data);
     const name = fileBase(recap) + (version > 1 ? `-version-${version}` : '');
     try {
       await sendMail({
@@ -245,8 +272,8 @@ const sendRecap = async (req, res) => {
         replyTo: { email: admin.email, name: adminName },
         senderName: `${recap.company.name} via Orgaly`.replace(/["<>]/g, '').slice(0, 70),
         subject: `Éléments de paie de ${label} · ${recap.company.name}${version > 1 ? ' · version corrigée' : ''}`,
-        html: recapEmail({ label, companyName: recap.company.name, message, version, previousSentAt: last?.sent_at, changes, admin: { name: adminName } }),
-        attachments: [{ name: `${name}.pdf`, content: pdf }, { name: `${name}.xlsx`, content: xlsx }],
+        html: recapEmail({ label, companyName: recap.company.name, message, version, previousSentAt: last?.sent_at, changes, admin: { name: adminName }, silaeCount: silae.length }),
+        attachments: [{ name: `${name}.pdf`, content: pdf }, { name: `${name}.xlsx`, content: xlsx }, ...silae],
       });
     } catch (err) {
       console.error('Envoi du récap de paie :', err.message);
@@ -300,6 +327,6 @@ const updateRecapSettings = async (req, res) => {
 };
 
 module.exports = {
-  getRecap, downloadPdf, downloadXlsx, createItem, updateItem, deleteItem, sendRecap,
+  getRecap, downloadPdf, downloadXlsx, downloadSilae, createItem, updateItem, deleteItem, sendRecap,
   getRecapSettings, updateRecapSettings, FRONTEND_URL,
 };
