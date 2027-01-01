@@ -4,7 +4,7 @@ const { brandedEmail } = require('../services/emailLayout');
 const { escapeHtml } = require('../utils/html');
 const { frDate } = require('../utils/date');
 const {
-  computeRecap, diffRecaps, parseMonth, monthLabel,
+  computeRecap, diffRecaps, parseMonth, monthLabel, NOT_IN_PAYROLL_SQL,
 } = require('../services/payrollRecap.service');
 const { buildRecapPdf, buildRecapXlsx, fileBase } = require('../services/recapExport.service');
 const {
@@ -160,7 +160,10 @@ const createItem = async (req, res) => {
   const m = monthOrNull(month);
   if (!m) return res.status(400).json({ message: 'Mois invalide.' });
   const emp = (await db.query(
-    "SELECT id FROM users WHERE id = $1 AND company_id = $2 AND role = 'employee'", [userId, companyId]
+    `SELECT u.id FROM users u JOIN company c ON c.id = u.company_id
+     WHERE u.id = $1 AND u.company_id = $2
+       AND (u.role = 'employee' OR (u.role = 'admin' AND c.manager_in_schedule))
+       AND (u.contract_type IS NULL OR u.contract_type NOT IN ${NOT_IN_PAYROLL_SQL})`, [userId, companyId]
   )).rows[0];
   if (!emp) return res.status(404).json({ message: 'Salarié introuvable.' });
   const count = (await db.query(

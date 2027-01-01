@@ -33,21 +33,25 @@ const groupsOf = (data) => {
 };
 
 const contractText = (e) => {
+  if (e.fixedPay) return 'Dirigeant · rémunération fixe';
   const parts = [e.contractType || null, `${String(e.weeklyHours).replace('.', ',')} h`].filter(Boolean);
   return parts.join(' · ');
 };
+// Gérant payé au fixe : son montant, s'il l'a saisi, va dans les remarques
+const fixedPayText = (e) => (e.fixedPay && e.monthlySalary
+  ? `Rémunération fixe : ${fmtEuros(e.monthlySalary)} brut par mois` : null);
 
 // Primes, acomptes, remarques, entrée et sortie : textes courts
 const primesOf = (e) => e.items.filter((i) => i.kind === 'prime');
 const acomptesOf = (e) => e.items.filter((i) => i.kind === 'acompte');
 const remarksOf = (e) => {
   const out = [];
+  if (fixedPayText(e)) out.push(fixedPayText(e));
   if (e.entry) out.push(`Entrée le ${shortDate(e.entry)}`);
   if (e.exit) out.push(`Sortie le ${shortDate(e.exit)} (dernier jour)`);
   const tickets = e.items.filter((x) => x.kind === 'tickets').reduce((s, i) => s + (i.quantity || 0), 0);
   if (tickets) out.push(`Tickets restaurant : ${tickets}`);
   for (const i of e.items.filter((x) => x.kind === 'remarque')) if (i.note) out.push(i.note);
-  for (const a of e.absences) if (a.note) out.push(`${a.label} : ${a.note}`);
   for (const h of e.holidaysWorked ?? []) out.push(holidayWorkedText(h));
   return out;
 };
@@ -142,7 +146,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
   const cellLines = (e) => ({
     name: [{ t: `${e.lastName.toUpperCase()} ${e.firstName}`, bold: true }, ...(e.jobTitle ? [{ t: e.jobTitle, small: true }] : [])],
     contract: [{ t: contractText(e) }],
-    hours: [{ t: fmtDecimal(e.hours), bold: true }],
+    hours: e.fixedPay ? [{ t: dash }] : [{ t: fmtDecimal(e.hours), bold: true }],
     hs1: [{ t: num(e.overtime.tier1) }],
     hs2: [{ t: num(e.overtime.tier2) }],
     hc1: [{ t: num(e.complementary.low) }],
@@ -198,7 +202,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
       doc.rect(M, y, W, 18).fill(C.group);
       doc.circle(M + 10, y + 9, 3.5).fill(g.site.color || C.blue);
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(C.ink)
-        .text(`Magasin : ${g.site.name}${g.site.siret && g.site.siret !== data.company.siret ? ` · SIRET ${g.site.siret}` : ''} · ${g.employees.length} salarié${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
+        .text(`Magasin : ${g.site.name}${g.site.siret && g.site.siret !== data.company.siret ? ` · SIRET ${g.site.siret}` : ''} · ${g.employees.length} personne${g.employees.length > 1 ? 's' : ''}`, M + 20, y + 4.5, { width: W - 30 });
       y += 18;
     }
     g.employees.forEach((e, i) => drawRow(e, i % 2 === 1));
@@ -210,7 +214,7 @@ const buildRecapPdf = (data, meta = {}) => new Promise((resolve, reject) => {
   if (y + totalH > bottom) newPage();
   doc.rect(M, y, W, totalH).fill(C.total);
   const totals = {
-    name: `Total · ${data.employees.length} salarié${data.employees.length > 1 ? 's' : ''}`,
+    name: `Total · ${data.employees.length} personne${data.employees.length > 1 ? 's' : ''}`,
     contract: '',
     hours: fmtDecimal(t.hours), hs1: num(t.tier1), hs2: num(t.tier2), hc1: num(t.complementaryLow), hc2: num(t.complementaryHigh),
     abs: '', primes: t.primes ? fmtEuros(t.primes) : dash, acomptes: t.acomptes ? fmtEuros(t.acomptes) : dash, notes: '',
@@ -291,11 +295,11 @@ const buildRecapXlsx = (data, meta = {}) => {
       { v: e.lastName, s: 'bold' },
       e.firstName,
       e.jobTitle || '',
-      e.contractType || '',
-      { v: Number(e.weeklyHours), s: 'num' },
+      e.fixedPay ? 'Dirigeant (rémunération fixe)' : e.contractType || '',
+      e.fixedPay ? null : { v: Number(e.weeklyHours), s: 'num' },
       e.entry ? { v: e.entry, s: 'date' } : null,
       e.exit ? { v: e.exit, s: 'date' } : null,
-      { v: e.hours, s: 'num' },
+      e.fixedPay ? null : { v: e.hours, s: 'num' },
       numCell(e.overtime.tier1), numCell(e.overtime.tier2),
       numCell(e.complementary.low), numCell(e.complementary.high),
       ...ABSENCE_COLUMNS.map((c) => absDays(e, c.key)),
@@ -311,7 +315,7 @@ const buildRecapXlsx = (data, meta = {}) => {
   const sumAbs = (key) => data.employees.reduce((s, e) => s + (absDays(e, key)?.v || 0), 0);
   rows.push([
     ...(multi ? [{ v: '', s: 'totalText' }] : []),
-    { v: `Total (${data.employees.length} salarié${data.employees.length > 1 ? 's' : ''})`, s: 'totalText' },
+    { v: `Total (${data.employees.length} personne${data.employees.length > 1 ? 's' : ''})`, s: 'totalText' },
     ...Array(6).fill({ v: '', s: 'totalText' }),
     { v: t.hours, s: 'totalNum' },
     { v: t.tier1, s: 'totalNum' }, { v: t.tier2, s: 'totalNum' },

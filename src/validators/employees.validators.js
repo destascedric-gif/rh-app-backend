@@ -1,26 +1,29 @@
 const { z } = require('zod');
-const { requiredString, optionalText, optionalEnum, optionalEmail, optionalTime, numberLike, optionalDate, optionalNumber } = require('./common');
+const { requiredString, optionalText, optionalEnum, optionalEmail, optionalTime, numberLike, clearableText, clearableDate, clearableNumber } = require('./common');
 const { userSiteFields } = require('./sites.validators');
 
 const CONTRACT_TYPES = ['CDI', 'CDD', 'Alternance', 'Stage', 'Freelance'];
 const WORK_TIMES = ['Temps plein', 'Temps partiel'];
 const DOCUMENT_TYPES = ['contrat', 'avenant', 'autre'];
 
-// PUT /:id — mise à jour partielle (COALESCE côté SQL), donc tout est optionnel,
-// mais un enum envoyé doit rester une valeur valide.
+// PUT /:id — mise à jour partielle : un champ absent ne change pas, un champ
+// vide est effacé (sauf prénom, nom et e-mail). Le contrat décide ensuite des
+// champs gardés (services/contractRules.js).
 const updateEmployeeSchema = z.object({
   firstName:    optionalText(),
   lastName:     optionalText(),
   email:        optionalEmail(),
-  phone:        optionalText(),
-  jobTitle:     optionalText(),
-  department:   optionalText(),
-  contractType: optionalEnum(CONTRACT_TYPES, 'Le type de contrat'),
+  phone:        clearableText(),
+  jobTitle:     clearableText(),
+  department:   clearableText(),
+  // « Dirigeant » et « Non salarié » : fiche du gérant seulement (contractRules.js)
+  contractType: optionalEnum([...CONTRACT_TYPES, 'Dirigeant', 'Non salarié'], 'Le type de contrat'),
   workTime:     optionalEnum(WORK_TIMES, 'Le temps de travail'),
-  weeklyHours:  optionalNumber('Les heures hebdomadaires'),
-  hireDate:     optionalDate('La date d\'embauche'),
-  grossSalary:  optionalNumber('Le salaire brut'),
-  birthDate:    optionalDate('La date de naissance'),
+  weeklyHours:  clearableNumber('Les heures par semaine'),
+  hireDate:     clearableDate('La date de début'),
+  contractEndDate: clearableDate('La date de fin'),
+  grossSalary:  clearableNumber('La rémunération'),
+  birthDate:    clearableDate('La date de naissance'),
   // Matricule de paie (fichiers Silae) : absent = inchangé, vide = effacé
   payrollNumber: z.string({ error: 'Le matricule est invalide.' }).trim().max(20, 'Le matricule : 20 caractères au plus.').optional(),
   // Multi-magasins (5 déc. 2026)
@@ -68,4 +71,6 @@ module.exports = {
   updateTimesheetSchema,
   reviewTimesheetSchema,
   reorderEmployeesSchema,
+  CONTRACT_TYPES,
+  WORK_TIMES,
 };
